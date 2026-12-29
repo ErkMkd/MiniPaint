@@ -1,4 +1,5 @@
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Document;
 
@@ -50,6 +51,7 @@ public static class DocumentResize
 
         foreach (var layer in document.Layers)
         {
+            var (textX, textY) = layer.Text is { } t ? (layer.OffsetX + t.AnchorX, layer.OffsetY + t.AnchorY) : (0, 0);
             int nw = Math.Max(1, (int)Math.Round(layer.Pixels.Width * sx));
             int nh = Math.Max(1, (int)Math.Round(layer.Pixels.Height * sy));
             var scaled = PixelOps.ScaleBuffer(layer.Pixels, nw, nh);
@@ -59,6 +61,8 @@ public static class DocumentResize
             layer.ReplacePixels(scaled, mask);
             layer.OffsetX = (int)Math.Round(layer.OffsetX * sx);
             layer.OffsetY = (int)Math.Round(layer.OffsetY * sy);
+            if (layer.Text is { } text)
+                layer.TransformText(text, textX * sx, textY * sy, TextMatrix.Scale(sx, sy));
         }
 
         document.SetSize(newWidth, newHeight);

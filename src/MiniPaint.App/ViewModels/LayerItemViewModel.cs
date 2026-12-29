@@ -22,6 +22,7 @@ public partial class LayerItemViewModel : ViewModelBase
     [ObservableProperty] public partial bool IsActive { get; set; }
     [ObservableProperty] public partial bool HasMask { get; set; }
     [ObservableProperty] public partial bool HasFilters { get; set; }
+    [ObservableProperty] public partial bool IsText { get; set; }
     [ObservableProperty] public partial bool IsExpanded { get; set; }
 
     public string BlendModeLabel => BlendModeNames.ToLabel(BlendMode);
@@ -51,6 +52,7 @@ public partial class LayerItemViewModel : ViewModelBase
         BlendMode = Node.BlendMode;
         HasMask = Node is Layer { HasMask: true };
         HasFilters = Node.Filters.Count > 0;
+        IsText = Node is Layer { IsText: true };
         IsExpanded = Node is LayerGroup { IsExpanded: true };
         OnPropertyChanged(nameof(BlendModeLabel));
     }

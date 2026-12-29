@@ -70,10 +70,12 @@ In the app: **Help → Open Log Folder**.
 
 ## Features
 
-- **Documents** — multi-tab workspace; open PNG/JPEG/IFF-ILBM; native `.minipaint` ZIP projects (layers, groups, layer masks and filters preserved); New / Save / Close; drag-and-drop files onto the window to open
+- **Documents** — multi-tab workspace; open PNG/JPEG/IFF-ILBM; native `.minipaint` ZIP projects (layers, groups, editable text, layer masks and filters preserved); New / Save / Close; drag-and-drop files onto the window to open
 - **Export** — merged PNG or JPG (quality 1–100; transparency flattened onto white); IFF-ILBM when the document is in an indexed-family mode (Indexed / ECS / AGA)
 - **Export All Images** — every open tab into one folder as PNG or JPG (one JPG quality for all); file names from tab names, numbered instead of overwriting unless asked
 - **Layers** — add / delete / duplicate / rename, reorder, visibility, opacity, Photoshop-style blend modes, Move tool; context menu **New Image from Layer Content** (trim to visible bounds)
+- **Text** (T) — click to type a free line, or drag to make a box where the text wraps; text stays editable: click it again with the Text tool, or select its layer and change the options bar (font, style, size, color, alignment including justify, line and letter spacing, anti-alias); while typing: Esc or Ctrl+Enter keeps the text, **Cancel** drops the changes, Ctrl+drag moves it, dragging a side sets the wrap width, Ctrl+B / Ctrl+I, copy / cut / paste, own undo; text is redrawn sharp after Free Transform and Image Size; one font and style per text layer; **Layer → Rasterize Text** turns it into pixels for the tools that change pixels
+- **Font Viewer** (View menu, or **Viewer...** in the Text options) — every installed font on your own text, with search, kinds (serif, sans serif…), sample size, all styles of the font and the characters it lacks; each choice shows at once on the text being edited; OK keeps it, Cancel puts the previous font back
 - **Groups** — folders of layers, nestable: **New Group** (folder button or Layer menu), **Group Layer** (Ctrl+G) puts the active layer in a new group, **Ungroup** (Ctrl+Shift+G); open / close with the arrow; ↑ / ↓ move layers in and out of open groups (a closed group is passed as one entry); with a group selected, + adds the new layer inside it; a group has its own visibility, opacity, blend mode and filters, and its content is composed on its own before blending with what is below
 - **Filters** (Filter menu) — non-destructive, on the active layer or group: **Brightness/Contrast**, **Hue/Saturation** (HSV: hue shift, saturation, value) and **Color Balance** (cyan–red, magenta–green, yellow–blue for shadows / midtones / highlights, preserve luminosity); live preview while editing; each layer or group keeps a list of filters (Filters under the layers: switch off, edit ✎, remove ✕), marked fx in the layers list; every change is one undo step
 - **Layer masks** — Layer menu or layers context menu: **Add Layer Mask** (shows everything, or only the selection when there is one), **Apply Layer Mask** (bakes it into the layer's transparency), **Delete Layer Mask**; a mask badge marks masked layers; masks follow Free Transform, Image Size and duplicate, and are saved in `.minipaint` projects
@@ -93,11 +95,11 @@ In the app: **Help → Open Log Folder**.
 
 ## Solution layout
 
-- `src/MiniPaint.Core` — document model (layer tree), composition, filters, selection, transform, color modes, clipboard, history, PNG / JPG / IFF / project I/O, batch resize & export
+- `src/MiniPaint.Core` — document model (layer tree), composition, text layout and fonts, filters, selection, transform, color modes, clipboard, history, PNG / JPG / IFF / project I/O, batch resize & export
 - `src/MiniPaint.Segmentation` — Object Selection: MobileSAM pre/post-processing and ONNX Runtime inference
 - `src/MiniPaint.Inpainting` — Content-Aware Fill: LaMa context crop, hole mask, resize / blend weights and ONNX Runtime inference
 - `src/MiniPaint.App` — Avalonia editor UI, splash, toolbox icons, dialogs
-- `tests/MiniPaint.Core.Tests` — pixels, composition, layer groups, filters, transform, selection, layer masks and mask brush, color modes, serialization
+- `tests/MiniPaint.Core.Tests` — pixels, composition, layer groups, text, filters, transform, selection, layer masks and mask brush, color modes, serialization
 - `tests/MiniPaint.Segmentation.Tests` — prompt / mask processing; end-to-end model tests when the model is downloaded
 - `tests/MiniPaint.Inpainting.Tests` — fill geometry, masks and weights with a stand-in model; end-to-end LaMa tests when the model is downloaded
 

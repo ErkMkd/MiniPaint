@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -10,6 +11,7 @@ using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Selection;
 using MiniPaint.Core.Transform;
+using MiniPaint.Core.Typography;
 using MiniPaint.Segmentation;
 
 namespace MiniPaint.App.Controls;
@@ -24,7 +26,17 @@ public enum CanvasTool
     SelectionEdit,
     MoveLayer,
     FreeTransform,
-    MaskBrush
+    MaskBrush,
+    Text
+}
+
+/// <summary>Edit menu entries that act on the text while it is typed.</summary>
+public enum TextEditAction
+{
+    Cut,
+    Copy,
+    Paste,
+    SelectAll
 }
 
 /// <summary>
@@ -51,6 +63,10 @@ public sealed class ImageCanvas : Control
 
     public static readonly StyledProperty<MaskBrushOptions> MaskBrushProperty =
         AvaloniaProperty.Register<ImageCanvas, MaskBrushOptions>(nameof(MaskBrush), new MaskBrushOptions(60, 0, 1, false));
+
+    /// <summary>Text tool: style of the next new text.</summary>
+    public static readonly StyledProperty<TextStyle> TextStyleProperty =
+        AvaloniaProperty.Register<ImageCanvas, TextStyle>(nameof(TextStyle), new TextStyle());
 
     private WriteableBitmap? _bitmap;
     /// <summary>Workspace + composite version currently uploaded into <see cref="_bitmap"/>.</summary>
@@ -95,6 +111,25 @@ public sealed class ImageCanvas : Control
     private bool _maskPainting;
     private Point? _brushHover;
     private Cursor? _hiddenCursor;
+
+    private enum TextDrag { None, NewBox, Select, Move, LeftEdge, RightEdge }
+
+    /// <summary>Text tool gesture in progress, from where (screen), and the text anchor at that moment.</summary>
+    private TextDrag _textDrag;
+    private Point _textPress;
+    private Point _lastTextPointer;
+    private (double X, double Y) _textAnchorAtPress;
+
+    /// <summary>A drag shorter than this (screen pixels) is a click: text without a box.</summary>
+    private const double TextBoxDragThreshold = 6;
+
+    /// <summary>How far around the text block (screen pixels) a click still belongs to it.</summary>
+    private const double TextMargin = 8;
+
+    /// <summary>Caret blink: on for one half period, off for the next; typing restarts it.</summary>
+    private const int CaretBlinkMilliseconds = 530;
+    private long _caretShownAt;
+    private bool _caretVisible = true;
 
     /// <summary>Above this many outline segments the ants stop animating (redraw cost).</summary>
     private const int AntsAnimationSegmentLimit = 20_000;
@@ -155,8 +190,18 @@ public sealed class ImageCanvas : Control
         set => SetValue(MaskBrushProperty, value);
     }
 
+    public TextStyle TextStyle
+    {
+        get => GetValue(TextStyleProperty);
+        set => SetValue(TextStyleProperty, value);
+    }
+
     public event Action? StatusChanged;
     public event Action? TransformModeChanged;
+
+    /// <summary>A keyboard shortcut asked for another text style (Ctrl+B, Ctrl+I).</summary>
+    public event Action? BoldToggled;
+    public event Action? ItalicToggled;
 
     /// <summary>Object Selection: a click (point) or dragged box, and how to combine the result.</summary>
     public event Action<SamPrompt, SelectionCombineMode>? ObjectSelectionRequested;
@@ -187,6 +232,8 @@ public sealed class ImageCanvas : Control
                 (ws?.Selection.HasSelection == true &&
                  (ws.Selection.IsRectangular || _outlineVisibleCount <= AntsAnimationSegmentLimit)))
                 InvalidateVisual();
+            else if (ws?.IsEditingText == true && CaretIsOn != _caretVisible)
+                InvalidateVisual();
         };
         _antsTimer.Start();
     }
@@ -198,7 +245,11 @@ public sealed class ImageCanvas : Control
         {
             CancelLasso();
             if (change.OldValue is DocumentWorkspace oldWs)
+            {
+                oldWs.CommitTextEdit(); // another tab is shown
                 oldWs.Changed -= OnWorkspaceChanged;
+            }
+            _textDrag = TextDrag.None;
             if (change.NewValue is DocumentWorkspace newWs)
             {
                 newWs.Changed += OnWorkspaceChanged;
@@ -216,6 +267,7 @@ public sealed class ImageCanvas : Control
 
     private void OnWorkspaceChanged()
     {
+        _caretShownAt = Environment.TickCount64;
         InvalidateVisual();
         StatusChanged?.Invoke();
         TransformModeChanged?.Invoke();
@@ -230,6 +282,14 @@ public sealed class ImageCanvas : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         var ws = Workspace;
+        if (ws?.ActiveTextEdit is { } text)
+        {
+            // Keys that type a character are left alone: they come back as text input.
+            e.Handled = HandleTextKey(ws, text, e);
+            base.OnKeyDown(e);
+            return;
+        }
+
         if (ws?.IsTransforming == true)
         {
             if (e.Key == Key.Enter)
@@ -353,6 +413,14 @@ public sealed class ImageCanvas : Control
         if (ws.IsTransforming && ws.ActiveTransform is { } session)
         {
             BeginTransformInteraction(ws, session, p, e.KeyModifiers);
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
+        if (Tool == CanvasTool.Text)
+        {
+            PressText(ws, p, e);
             e.Pointer.Capture(this);
             e.Handled = true;
             return;
@@ -489,8 +557,9 @@ public sealed class ImageCanvas : Control
         {
             var (docX, docY) = ws.ScreenToDocument(p.X, p.Y);
 
-            // Selection present → lift selected pixels and drag them with the marquee.
-            if (ws.Selection.HasSelection)
+            // Selection present → lift selected pixels and drag them with the marquee
+            // (a text layer has no pixels of its own to lift: it moves whole).
+            if (ws.Selection.HasSelection && !layer.IsText)
             {
                 if (!BeginFloatingSelection(ws, layer, docX, docY))
                 {
@@ -781,6 +850,13 @@ public sealed class ImageCanvas : Control
             return;
         }
 
+        if (Tool == CanvasTool.Text && !ws.IsTransforming)
+        {
+            MoveTextPointer(ws, p);
+            e.Handled = true;
+            return;
+        }
+
         if (ws.IsTransforming && ws.ActiveTransform is not null &&
             (_scaleIx is not null || _rotateIx is not null || _moveIx is not null))
         {
@@ -930,6 +1006,7 @@ public sealed class ImageCanvas : Control
     {
         var ws = Workspace;
         EndMaskStroke(ws);
+        ReleaseText(ws, e.GetPosition(this));
 
         // Commit floating pixels before clamping the marquee (clamp may clear an off-canvas sel).
         if (_floatingPixels is not null && ws is not null)
@@ -985,6 +1062,277 @@ public sealed class ImageCanvas : Control
         e.Pointer.Capture(null);
         base.OnPointerReleased(e);
     }
+
+    // --- Text tool ---
+
+    /// <summary>
+    /// Text being edited: click to place the caret, drag to select, double / triple click for a word /
+    /// paragraph, drag an edge to change the width, Ctrl+drag to move. Anywhere else: a click on another
+    /// text edits it, a click away ends the edit, and when none is open it starts a new text.
+    /// </summary>
+    private void PressText(DocumentWorkspace ws, Point p, PointerPressedEventArgs e)
+    {
+        _textPress = _lastTextPointer = p;
+        var doc = ToDoc(ws, p);
+        bool wasEditing = false;
+        if (ws.ActiveTextEdit is { } edit)
+        {
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            {
+                _textDrag = TextDrag.Move;
+                _textAnchorAtPress = (edit.AnchorX, edit.AnchorY);
+                edit.EndStep();
+                return;
+            }
+            if (EdgeUnder(ws, edit, p) is { } right)
+            {
+                _textDrag = right ? TextDrag.RightEdge : TextDrag.LeftEdge;
+                edit.EndStep();
+                return;
+            }
+            if (edit.Contains(doc.X, doc.Y, TextMargin / ws.Zoom))
+            {
+                PlaceCaret(edit, doc, e);
+                return;
+            }
+            ws.CommitTextEdit();
+            wasEditing = true;
+        }
+
+        if (ws.TextLayerAt(doc.X, doc.Y) is { } layer && ws.BeginTextEdit(layer) && ws.ActiveTextEdit is { } opened)
+        {
+            PlaceCaret(opened, doc, e);
+            return;
+        }
+        if (!wasEditing)
+            _textDrag = TextDrag.NewBox;
+    }
+
+    private void PlaceCaret(TextEditSession edit, Point doc, PointerPressedEventArgs e)
+    {
+        int index = edit.HitTest(doc.X, doc.Y);
+        switch (e.ClickCount)
+        {
+            case 1:
+                edit.MoveCaret(index, extend: e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                _textDrag = TextDrag.Select;
+                break;
+            case 2:
+                edit.SelectWordAt(index);
+                break;
+            default:
+                edit.SelectParagraphAt(index);
+                break;
+        }
+    }
+
+    private void MoveTextPointer(DocumentWorkspace ws, Point p)
+    {
+        var doc = ToDoc(ws, p);
+        var edit = ws.ActiveTextEdit;
+        switch (_textDrag)
+        {
+            case TextDrag.NewBox:
+                _lastTextPointer = p;
+                InvalidateVisual();
+                break;
+            case TextDrag.Select when edit is not null:
+                if (edit.HitTest(doc.X, doc.Y) is var index && index != edit.Caret)
+                    edit.MoveCaret(index, extend: true);
+                break;
+            case TextDrag.Move when edit is not null:
+                var start = ToDoc(ws, _textPress);
+                edit.MoveTo(Math.Round(_textAnchorAtPress.X + doc.X - start.X), Math.Round(_textAnchorAtPress.Y + doc.Y - start.Y));
+                break;
+            case TextDrag.LeftEdge or TextDrag.RightEdge when edit is not null:
+                edit.DragEdge(_textDrag == TextDrag.RightEdge, Math.Round(doc.X), doc.Y);
+                break;
+            default:
+                Cursor = new Cursor(edit is not null && EdgeUnder(ws, edit, p) is not null
+                    ? StandardCursorType.SizeWestEast
+                    : StandardCursorType.Ibeam);
+                break;
+        }
+    }
+
+    private void ReleaseText(DocumentWorkspace? ws, Point p)
+    {
+        var drag = _textDrag;
+        _textDrag = TextDrag.None;
+        if (ws is null || drag == TextDrag.None) return;
+        ws.ActiveTextEdit?.EndStep();
+        if (drag != TextDrag.NewBox) return;
+
+        try
+        {
+            var a = ToDoc(ws, _textPress);
+            var b = ToDoc(ws, p);
+            if (Math.Abs(p.X - _textPress.X) >= TextBoxDragThreshold)
+            {
+                double left = Math.Round(Math.Min(a.X, b.X));
+                ws.BeginNewText(TextStyle, left, Math.Round(Math.Min(a.Y, b.Y)), (float)Math.Max(1, Math.Round(Math.Max(a.X, b.X)) - left));
+            }
+            else
+            {
+                // The first line is centered on the click, like the text cursor.
+                float line = TextLayout.Create(new TextContent("", TextStyle)).Frame.Height;
+                ws.BeginNewText(TextStyle, Math.Round(a.X), Math.Round(a.Y - line / 2), 0);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("New text failed", ex);
+            ws.CancelTextEdit();
+        }
+        InvalidateVisual();
+    }
+
+    /// <summary>The edge handle under the pointer: true = right, false = left, null = none.</summary>
+    private static bool? EdgeUnder(DocumentWorkspace ws, TextEditSession edit, Point p)
+    {
+        foreach (bool right in new[] { true, false })
+        {
+            var (x, y) = edit.EdgeHandle(right);
+            var handle = ToScreen(ws, (x, y));
+            if (Math.Abs(handle.X - p.X) <= 6 && Math.Abs(handle.Y - p.Y) <= 6) return right;
+        }
+        return null;
+    }
+
+    /// <summary>Caret, editing and shortcut keys. False for keys left to type a character or to the window.</summary>
+    private bool HandleTextKey(DocumentWorkspace ws, TextEditSession text, KeyEventArgs e)
+    {
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        // Ctrl+Alt is AltGr, which types characters (@, €, # on a French keyboard).
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control) && !alt;
+        switch (e.Key)
+        {
+            case Key.Left: text.MoveLeft(ctrl, shift); return true;
+            case Key.Right: text.MoveRight(ctrl, shift); return true;
+            case Key.Up: text.MoveLine(-1, shift); return true;
+            case Key.Down: text.MoveLine(1, shift); return true;
+            case Key.Home: text.MoveHome(ctrl, shift); return true;
+            case Key.End: text.MoveEnd(ctrl, shift); return true;
+            case Key.Back: text.Backspace(ctrl); return true;
+            case Key.Delete when shift: RunTextAction(TextEditAction.Cut); return true;
+            case Key.Delete: text.Delete(ctrl); return true;
+            case Key.Insert when shift: RunTextAction(TextEditAction.Paste); return true;
+            case Key.Tab when !ctrl && !alt: text.Insert("\t"); return true;
+            case Key.Enter when ctrl:
+            case Key.Escape: ws.CommitTextEdit(); return true;
+            case Key.Enter: text.Insert("\n"); return true;
+        }
+        if (!ctrl) return false;
+        switch (e.Key)
+        {
+            case Key.A: RunTextAction(TextEditAction.SelectAll); return true;
+            case Key.C: RunTextAction(TextEditAction.Copy); return true;
+            case Key.X: RunTextAction(TextEditAction.Cut); return true;
+            case Key.V: RunTextAction(TextEditAction.Paste); return true;
+            case Key.Z when shift: text.Redo(); return true;
+            case Key.Z: text.Undo(); return true;
+            case Key.Y: text.Redo(); return true;
+            case Key.B: BoldToggled?.Invoke(); return true;
+            case Key.I when !shift: ItalicToggled?.Invoke(); return true;
+            default: return false;
+        }
+    }
+
+    protected override void OnTextInput(TextInputEventArgs e)
+    {
+        if (Workspace?.ActiveTextEdit is { } text && !string.IsNullOrEmpty(e.Text))
+        {
+            text.Insert(e.Text);
+            e.Handled = true;
+        }
+        base.OnTextInput(e);
+    }
+
+    /// <summary>Clipboard and selection commands on the text being edited.</summary>
+    public async void RunTextAction(TextEditAction action)
+    {
+        if (Workspace?.ActiveTextEdit is not { } text) return;
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            switch (action)
+            {
+                case TextEditAction.SelectAll:
+                    text.SelectAll();
+                    break;
+                case TextEditAction.Copy or TextEditAction.Cut when text.HasSelection && clipboard is not null:
+                    await clipboard.SetTextAsync(text.SelectedText);
+                    // Here and below: the edit may have ended while the clipboard was busy.
+                    if (action == TextEditAction.Cut && ReferenceEquals(Workspace?.ActiveTextEdit, text))
+                        text.DeleteSelection();
+                    break;
+                case TextEditAction.Paste when clipboard is not null:
+                    if (await clipboard.TryGetTextAsync() is { Length: > 0 } pasted && ReferenceEquals(Workspace?.ActiveTextEdit, text))
+                        text.Insert(pasted);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Text {action} failed", ex);
+        }
+    }
+
+    private bool CaretIsOn => (Environment.TickCount64 - _caretShownAt) / CaretBlinkMilliseconds % 2 == 0;
+
+    /// <summary>Frame, edge handles, selected characters and caret of the text being edited.</summary>
+    private void DrawTextEdit(DrawingContext context, DocumentWorkspace ws, TextEditSession edit)
+    {
+        var frame = Polygon(ws, edit.Quad(edit.Layout.Frame));
+        context.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), 1), frame);
+        context.DrawGeometry(null, new Pen(Brushes.DodgerBlue, 1) { DashStyle = new DashStyle([3, 3], 0) }, frame);
+
+        var highlight = new SolidColorBrush(Color.FromArgb(110, 0x33, 0x99, 0xFF));
+        foreach (var rect in edit.Layout.RangeRects(edit.SelectionStart, edit.SelectionEnd))
+            context.DrawGeometry(highlight, null, Polygon(ws, edit.Quad(rect)));
+
+        foreach (bool right in new[] { false, true })
+        {
+            var center = ToScreen(ws, edit.EdgeHandle(right));
+            var handle = new Rect(center.X - 4, center.Y - 4, 8, 8);
+            context.FillRectangle(Brushes.White, handle);
+            context.DrawRectangle(null, new Pen(Brushes.DodgerBlue, 1), handle);
+        }
+
+        _caretVisible = CaretIsOn;
+        if (!_caretVisible) return;
+        var (top, bottom) = edit.CaretLine();
+        // White around black: visible on any color.
+        context.DrawLine(new Pen(Brushes.White, 3), ToScreen(ws, top), ToScreen(ws, bottom));
+        context.DrawLine(new Pen(Brushes.Black, 1), ToScreen(ws, top), ToScreen(ws, bottom));
+    }
+
+    /// <summary>Text box being dragged out.</summary>
+    private void DrawNewTextBox(DrawingContext context)
+    {
+        var box = new Rect(_textPress, _lastTextPointer).Normalize();
+        if (box.Width < TextBoxDragThreshold) return;
+        context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), 1), box);
+        context.DrawRectangle(null, new Pen(Brushes.DodgerBlue, 1) { DashStyle = new DashStyle([3, 3], 0) }, box);
+    }
+
+    private static StreamGeometry Polygon(DocumentWorkspace ws, (double X, double Y)[] corners)
+    {
+        var geometry = new StreamGeometry();
+        using var g = geometry.Open();
+        g.BeginFigure(ToScreen(ws, corners[0]), isFilled: true);
+        for (int i = 1; i < corners.Length; i++)
+            g.LineTo(ToScreen(ws, corners[i]));
+        g.EndFigure(isClosed: true);
+        return geometry;
+    }
+
+    private static Point ToDoc(DocumentWorkspace ws, Point screen) =>
+        new((screen.X - ws.PanX) / ws.Zoom, (screen.Y - ws.PanY) / ws.Zoom);
+
+    private static Point ToScreen(DocumentWorkspace ws, (double X, double Y) doc) =>
+        new(ws.PanX + doc.X * ws.Zoom, ws.PanY + doc.Y * ws.Zoom);
 
     /// <summary>The next corner: the pointer, or with Shift its side snapped to 45°.</summary>
     private Point LassoPoint(Point docPoint, KeyModifiers modifiers)
@@ -1117,6 +1465,11 @@ public sealed class ImageCanvas : Control
             DrawSelectionEditOverlay(context, ws, edit);
         else if (ws.Selection.HasSelection)
             DrawMarchingAnts(context, ws);
+
+        if (ws.ActiveTextEdit is { } text)
+            DrawTextEdit(context, ws, text);
+        if (_textDrag == TextDrag.NewBox)
+            DrawNewTextBox(context);
 
         if (_selecting || _objectDragging)
             DrawMarquee(context, ws);

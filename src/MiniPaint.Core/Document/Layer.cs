@@ -1,4 +1,5 @@
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Document;
 
@@ -20,6 +21,14 @@ public sealed class Layer : LayerNode
 
     public bool HasMask => Mask is not null;
 
+    /// <summary>
+    /// The editable text of a text layer; <see cref="Pixels"/> is then its rendering, so tools that
+    /// change pixels leave the layer alone. Null for an ordinary layer.
+    /// </summary>
+    public LayerText? Text { get; private set; }
+
+    public bool IsText => Text is not null;
+
     public Layer(string name, int width, int height) : base(name)
     {
         Pixels = new PixelBuffer(width, height);
@@ -38,6 +47,7 @@ public sealed class Layer : LayerNode
         var copy = new Layer(newName ?? Name + " copy", Pixels.Clone(), OffsetX, OffsetY);
         CopyPropertiesTo(copy);
         copy.Mask = (byte[]?)Mask?.Clone();
+        copy.Text = Text;
         return copy;
     }
 
@@ -76,6 +86,44 @@ public sealed class Layer : LayerNode
         ThrowIfDisposed();
         LayerMask.ThrowIfWrongSize(mask, Pixels.Width, Pixels.Height);
         Mask = mask;
+    }
+
+    /// <summary>
+    /// Make this a text layer, or change its text: renders <paramref name="content"/> with its anchor at
+    /// a document point. A mask stays where it is in the document.
+    /// </summary>
+    public void SetText(TextContent content, double anchorX, double anchorY, TextMatrix matrix) =>
+        SetText(TextLayout.Create(content), anchorX, anchorY, matrix);
+
+    internal void SetText(TextLayout layout, double anchorX, double anchorY, TextMatrix matrix)
+    {
+        ThrowIfDisposed();
+        var image = TextRenderer.Render(layout, anchorX, anchorY, matrix);
+        var mask = Mask is null
+            ? null
+            : LayerMask.Refit(Mask, OffsetX, OffsetY, Pixels.Width, Pixels.Height,
+                image.X, image.Y, image.Pixels.Width, image.Pixels.Height);
+        ReplacePixels(image.Pixels, mask);
+        OffsetX = image.X;
+        OffsetY = image.Y;
+        Text = new LayerText(layout.Content, anchorX - image.X, anchorY - image.Y, matrix);
+    }
+
+    /// <summary>Set or drop the text without rendering it (the pixels already match).</summary>
+    internal void RestoreText(LayerText? text) => Text = text;
+
+    /// <summary>
+    /// After the pixels were scaled or rotated by <paramref name="change"/>: the text follows, drawn
+    /// again from its font so it stays sharp. When the font is not on this computer the resampled
+    /// pixels are kept as they are.
+    /// </summary>
+    internal void TransformText(LayerText original, double anchorX, double anchorY, TextMatrix change)
+    {
+        var (content, matrix) = TextMatrix.Fold(original.Content, original.Matrix.Then(change));
+        if (FontCatalog.IsInstalled(content.Style.FontFamily))
+            SetText(content, anchorX, anchorY, matrix);
+        else
+            Text = new LayerText(content, anchorX - OffsetX, anchorY - OffsetY, matrix);
     }
 
     public override void Dispose()

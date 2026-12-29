@@ -56,6 +56,14 @@ public partial class MainWindow : Window
         Canvas.TransformModeChanged += () => Vm.SyncTransformUi();
         Canvas.ObjectSelectionRequested += (prompt, mode) => _ = Vm.ObjectSelectAsync(prompt, mode);
         Canvas.MaskStrokeFinished += () => Vm.OnMaskStrokeFinished();
+        Canvas.BoldToggled += () => Vm.TextOptions.IsBold = !Vm.TextOptions.IsBold;
+        Canvas.ItalicToggled += () => Vm.TextOptions.IsItalic = !Vm.TextOptions.IsItalic;
+        Vm.TextActionRequested += action => Canvas.RunTextAction(action);
+        Vm.CanvasFocusRequested += () => Canvas.Focus();
+        TextBar.FontViewerRequested += () => Vm.FontViewerCommand.Execute(null);
+        TextBar.DoneRequested += () => Vm.CommitTextCommand.Execute(null);
+        TextBar.CancelRequested += () => Vm.CancelTextCommand.Execute(null);
+        TextBar.ChoiceMade += () => Canvas.Focus();
 
         // Start with a blank document so the app is immediately usable.
         if (Vm.Tabs.Count == 0)
@@ -158,9 +166,14 @@ public partial class MainWindow : Window
 
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
 
+        // While typing (a text box, or text on the canvas) single keys are characters, not tools; so
+        // are Ctrl+Alt combinations: that is AltGr (@ is AltGr+0 on AZERTY).
+        bool typing = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox ||
+                      vm.ActiveWorkspace?.IsEditingText == true;
+        if (typing && (!ctrl || alt)) return;
+
         // Mask Brush size / hardness: matched on the typed character, so [ ] work on any keyboard
         // layout (AltGr+5 / AltGr+° on AZERTY); { } are Shift+[ ] on QWERTY.
-        bool typing = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox;
         if (!typing && vm.IsMaskBrushTool && e.KeySymbol is "[" or "]" or "{" or "}")
         {
             int direction = e.KeySymbol is "]" or "}" ? 1 : -1;
@@ -200,6 +213,7 @@ public partial class MainWindow : Window
         else if (ctrl && e.Key == Key.D1) { vm.Zoom100Command.Execute(null); e.Handled = true; }
         else if (e.Key == Key.Back && e.KeyModifiers == KeyModifiers.Shift)
         { vm.ContentAwareFillCommand.Execute(null); e.Handled = true; }
+        else if (e.Key == Key.T && !ctrl && !vm.IsTransforming) { vm.SetToolTextCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.V && !vm.IsTransforming) { vm.SetToolSelectCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.M && !vm.IsTransforming) { vm.SetToolMoveCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.W && !vm.IsTransforming) { vm.SetToolMagicWandCommand.Execute(null); e.Handled = true; }
@@ -208,6 +222,19 @@ public partial class MainWindow : Window
         else if (e.Key == Key.H && !vm.IsTransforming) { vm.SetToolPanCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.B && !typing && !ctrl && !vm.IsTransforming) { vm.SetToolMaskBrushCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.X && !typing && !ctrl && vm.IsMaskBrushTool) { vm.SwapMaskBrushColorCommand.Execute(null); e.Handled = true; }
+    }
+
+    /// <summary>
+    /// Typing goes on after a click in the options bar or the layers panel: characters no text box
+    /// took are sent to the text on the canvas.
+    /// </summary>
+    protected override void OnTextInput(TextInputEventArgs e)
+    {
+        base.OnTextInput(e);
+        if (e.Handled || Vm?.ActiveWorkspace?.ActiveTextEdit is not { } text || string.IsNullOrEmpty(e.Text)) return;
+        Canvas.Focus();
+        text.Insert(e.Text);
+        e.Handled = true;
     }
 
     private void OnVisibilityClick(object? sender, RoutedEventArgs e)

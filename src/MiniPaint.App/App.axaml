@@ -10,6 +10,7 @@
 
   <Application.Styles>
     <FluentTheme />
+    <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
     <Style Selector="MenuItem">
       <Setter Property="Foreground" Value="#DDDDDD" />
     </Style>

@@ -1,5 +1,6 @@
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Typography;
 using SkiaSharp;
 
 namespace MiniPaint.Core.Transform;
@@ -27,6 +28,9 @@ public sealed class FreeTransformSession : IDisposable
 
     /// <summary>The layer mask at the start (null when the layer has none); it follows the transform.</summary>
     public byte[]? OriginalMask { get; }
+
+    /// <summary>The text of a text layer at the start (null otherwise); it follows the transform.</summary>
+    public LayerText? OriginalText { get; }
     public int OriginalOffsetX { get; }
     public int OriginalOffsetY { get; }
 
@@ -48,6 +52,7 @@ public sealed class FreeTransformSession : IDisposable
         Layer = layer ?? throw new ArgumentNullException(nameof(layer));
         OriginalPixels = layer.Pixels.Clone();
         OriginalMask = (byte[]?)layer.Mask?.Clone();
+        OriginalText = layer.Text;
         OriginalOffsetX = layer.OffsetX;
         OriginalOffsetY = layer.OffsetY;
         PivotX = OriginalOffsetX + OriginalPixels.Width / 2.0;
@@ -55,6 +60,24 @@ public sealed class FreeTransformSession : IDisposable
     }
 
     public double RotationRadians => RotationDegrees * Math.PI / 180.0;
+
+    /// <summary>The scale and rotation of the transform (without the move).</summary>
+    public TextMatrix LinearPart
+    {
+        get
+        {
+            double cos = Math.Cos(RotationRadians);
+            double sin = Math.Sin(RotationRadians);
+            return new TextMatrix(ScaleX * cos, ScaleX * sin, -ScaleY * sin, ScaleY * cos);
+        }
+    }
+
+    /// <summary>Where the transform takes a document point of the original layer.</summary>
+    public (double x, double y) MapPoint(double docX, double docY)
+    {
+        var (x, y) = LinearPart.Map(docX - PivotX, docY - PivotY);
+        return (PivotX + TranslateX + x, PivotY + TranslateY + y);
+    }
 
     /// <summary>Four corners of the transformed quad in document space (TL, TR, BR, BL).</summary>
     public (double x, double y)[] GetCorners()

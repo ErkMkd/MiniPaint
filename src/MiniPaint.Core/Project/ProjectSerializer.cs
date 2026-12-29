@@ -6,13 +6,14 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Project;
 
 /// <summary>
 /// Native .minipaint format: ZIP containing manifest.json + layer_N.png files (+ mask_N.png,
 /// grayscale, for layers with a mask). Preserves layers, offsets, opacity, blend mode,
-/// visibility, layer masks, groups, filters and document dimensions.
+/// visibility, layer masks, groups, filters, editable text and document dimensions.
 /// </summary>
 public static class ProjectSerializer
 {
@@ -20,10 +21,10 @@ public static class ProjectSerializer
 
     /// <summary>
     /// Version 2 adds layer masks, version 3 groups and filters (a "nodes" tree instead of the flat
-    /// "layers" list). A file is written with the lowest version that holds it, so projects that
-    /// do not use the newer features still open in older MiniPaint builds.
+    /// "layers" list), version 4 text layers. A file is written with the lowest version that holds
+    /// it, so projects that do not use the newer features still open in older MiniPaint builds.
     /// </summary>
-    private const int FormatVersion = 3;
+    private const int FormatVersion = 4;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -51,10 +52,11 @@ public static class ProjectSerializer
             cs.Sanitize();
             var layers = document.Layers;
             var allNodes = document.AllNodes.ToList();
-            bool tree = allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
+            bool text = layers.Any(l => l.IsText);
+            bool tree = text || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
             var manifest = new ProjectManifest
             {
-                Version = tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
+                Version = text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
                 Name = document.Name,
                 Width = document.Width,
                 Height = document.Height,
@@ -264,6 +266,7 @@ public static class ProjectSerializer
                 info.OffsetY = layer.OffsetY;
                 info.File = LayerFile(i);
                 info.Mask = layer.HasMask ? MaskFile(i) : null;
+                info.Text = layer.Text is { } text ? TextManifest.From(text) : null;
             }
             else if (node is LayerGroup child)
             {
@@ -315,6 +318,8 @@ public static class ProjectSerializer
                 throw new InvalidOperationException($"Mask {maskFile} does not match its layer size.");
             layer.SetMask(GrayToMask(gray));
         }
+        // The saved image is shown as is (the font may be missing here); it is drawn again when edited.
+        layer.RestoreText(info.Text?.ToLayerText());
         return layer;
     }
 
@@ -382,7 +387,7 @@ public static class ProjectSerializer
         /// <summary>Versions 1–2: the layers, bottom → top.</summary>
         public List<LayerManifest>? Layers { get; set; }
 
-        /// <summary>Version 3: the layer tree, bottom → top (ActiveLayerIndex counts its entries depth-first).</summary>
+        /// <summary>Version 3 on: the layer tree, bottom → top (ActiveLayerIndex counts its entries depth-first).</summary>
         public List<NodeManifest>? Nodes { get; set; }
     }
 
@@ -399,8 +404,78 @@ public static class ProjectSerializer
         public int OffsetY { get; set; }
         public string? File { get; set; }
         public string? Mask { get; set; }
+        public TextManifest? Text { get; set; }
         public bool? Expanded { get; set; }
         public List<NodeManifest>? Children { get; set; }
+    }
+
+    /// <summary>The text of a text layer (the layer's image is its rendering).</summary>
+    private sealed class TextManifest
+    {
+        public string Content { get; set; } = "";
+        public string Font { get; set; } = "";
+        public int Weight { get; set; } = 400;
+        public int Width { get; set; } = 5;
+        public bool Italic { get; set; }
+        public float Size { get; set; } = 32;
+        /// <summary>RRGGBBAA.</summary>
+        public string? Color { get; set; }
+        public string? Align { get; set; }
+        public float LineSpacing { get; set; } = 1;
+        public float LetterSpacing { get; set; }
+        public bool AntiAlias { get; set; } = true;
+        /// <summary>Width the text wraps in; 0 = no wrapping.</summary>
+        public float BoxWidth { get; set; }
+        /// <summary>Anchor from the top-left pixel of the layer image.</summary>
+        public double AnchorX { get; set; }
+        public double AnchorY { get; set; }
+        /// <summary>Rotation / stretch (A, B, C, D); absent when there is none.</summary>
+        public double[]? Matrix { get; set; }
+
+        public static TextManifest From(LayerText text)
+        {
+            var style = text.Content.Style;
+            var m = text.Matrix;
+            return new TextManifest
+            {
+                Content = text.Content.Text,
+                Font = style.FontFamily,
+                Weight = style.Weight,
+                Width = style.Width,
+                Italic = style.Italic,
+                Size = style.Size,
+                Color = style.Color.ToHex(),
+                Align = style.Align.ToString(),
+                LineSpacing = style.LineSpacing,
+                LetterSpacing = style.LetterSpacing,
+                AntiAlias = style.AntiAlias,
+                BoxWidth = text.Content.BoxWidth,
+                AnchorX = text.AnchorX,
+                AnchorY = text.AnchorY,
+                Matrix = m.IsIdentity ? null : [m.A, m.B, m.C, m.D]
+            };
+        }
+
+        public LayerText ToLayerText()
+        {
+            Enum.TryParse<TextAlign>(Align, ignoreCase: true, out var align);
+            var style = new TextStyle
+            {
+                FontFamily = Font,
+                Weight = Weight,
+                Width = Width,
+                Italic = Italic,
+                Size = Size,
+                Color = TextColor.FromHex(Color),
+                Align = align,
+                LineSpacing = LineSpacing,
+                LetterSpacing = LetterSpacing,
+                AntiAlias = AntiAlias
+            };
+            return new LayerText(
+                new TextContent(Content, style.Sanitized(), Math.Max(0, BoxWidth)), AnchorX, AnchorY,
+                Matrix is { Length: 4 } m ? new TextMatrix(m[0], m[1], m[2], m[3]) : TextMatrix.Identity);
+        }
     }
 
     private sealed class FilterManifest

@@ -48,6 +48,26 @@ public static class LayerMask
         return FromAlpha(scaled);
     }
 
+    /// <summary>
+    /// The same mask for a layer that now covers another rectangle of the document: values keep their
+    /// place, and the edge values extend over the new area.
+    /// </summary>
+    public static byte[] Refit(
+        byte[] mask, int x, int y, int width, int height,
+        int newX, int newY, int newWidth, int newHeight)
+    {
+        ArgumentNullException.ThrowIfNull(mask);
+        ThrowIfWrongSize(mask, width, height);
+        var result = new byte[newWidth * newHeight];
+        for (int row = 0; row < newHeight; row++)
+        {
+            int source = Math.Clamp(newY + row - y, 0, height - 1) * width;
+            for (int column = 0; column < newWidth; column++)
+                result[row * newWidth + column] = mask[source + Math.Clamp(newX + column - x, 0, width - 1)];
+        }
+        return result;
+    }
+
     /// <summary>White pixels whose alpha is the mask, for the image operations (transform, resize).</summary>
     public static PixelBuffer ToBuffer(byte[] mask, int width, int height)
     {

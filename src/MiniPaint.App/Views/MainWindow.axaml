@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:MiniPaint.App.ViewModels"
         xmlns:ctrl="using:MiniPaint.App.Controls"
+        xmlns:views="using:MiniPaint.App.Views"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
@@ -68,6 +69,9 @@
       <MenuItem Header="_View">
         <MenuItem Header="_Fit to Window" Command="{Binding FitToWindowCommand}" InputGesture="Ctrl+0" />
         <MenuItem Header="_Actual Pixels (100%)" Command="{Binding Zoom100Command}" InputGesture="Ctrl+1" />
+        <Separator />
+        <MenuItem Header="Font _Viewer..." Command="{Binding FontViewerCommand}"
+                  ToolTip.Tip="Browse the installed fonts on your own text and choose one for the Text tool" />
       </MenuItem>
       <MenuItem Header="_Layer">
         <MenuItem Header="_Add" Command="{Binding AddLayerCommand}" />
@@ -87,6 +91,9 @@
         <MenuItem Header="Apply Layer Mas_k" Command="{Binding ApplyLayerMaskCommand}"
                   ToolTip.Tip="Bake the mask into the layer's transparency" />
         <MenuItem Header="Delete Layer Mask" Command="{Binding DeleteLayerMaskCommand}" />
+        <Separator />
+        <MenuItem Header="Rasteri_ze Text" Command="{Binding RasterizeTextCommand}"
+                  ToolTip.Tip="Turn the text layer into pixels, so every tool can change it (the text is no longer editable)" />
       </MenuItem>
       <MenuItem Header="Fil_ter">
         <MenuItem Header="_Brightness/Contrast..." Command="{Binding AddBrightnessContrastCommand}"
@@ -175,6 +182,12 @@
                   Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=MaskBrush}"
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/mask-brush.png" Width="28" Height="28" Stretch="Uniform" />
+          </Button>
+          <Button ToolTip.Tip="Text (T) — click to type, drag to make a text box that wraps · click a text to edit it · Esc or Ctrl+Enter when done"
+                  Command="{Binding SetToolTextCommand}"
+                  Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=Text}"
+                  HorizontalAlignment="Stretch" Height="44" Padding="6">
+            <Image Source="/Assets/Icons/text.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
           <Button ToolTip.Tip="Pan (H / Space+drag)"
                   Command="{Binding SetToolPanCommand}"
@@ -322,6 +335,10 @@
                        FontSize="11" Foreground="#CCC" MinWidth="34" />
           </StackPanel>
         </Border>
+        <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
+                IsVisible="{Binding ShowTextOptions}">
+          <views:TextOptionsBar x:Name="TextBar" DataContext="{Binding TextOptions}" />
+        </Border>
         <Border Background="#1E1E1E">
           <ctrl:ImageCanvas x:Name="Canvas"
                             Workspace="{Binding ActiveWorkspace}"
@@ -329,7 +346,8 @@
                             SelectionMode="{Binding SelectionMode}"
                             WandOptions="{Binding WandOptions}"
                             LassoAntiAlias="{Binding LassoAntiAlias}"
-                            MaskBrush="{Binding MaskBrushOptions}" />
+                            MaskBrush="{Binding MaskBrushOptions}"
+                            TextStyle="{Binding TextStyle}" />
         </Border>
       </DockPanel>
 
@@ -401,6 +419,8 @@
                 <MenuItem Header="Add Layer Mask" Command="{Binding AddLayerMaskCommand}" />
                 <MenuItem Header="Apply Layer Mask" Command="{Binding ApplyLayerMaskCommand}" />
                 <MenuItem Header="Delete Layer Mask" Command="{Binding DeleteLayerMaskCommand}" />
+                <Separator />
+                <MenuItem Header="Rasterize Text" Command="{Binding RasterizeTextCommand}" />
               </ContextMenu>
             </ListBox.ContextMenu>
             <ListBox.ItemTemplate>
@@ -415,12 +435,15 @@
                             Click="OnVisibilityClick"
                             Tag="{Binding}" />
                   <StackPanel Grid.Column="3" Margin="6,0" Spacing="0">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                      <Path IsVisible="{Binding IsGroup}" VerticalAlignment="Center"
+                    <DockPanel HorizontalSpacing="5">
+                      <Path DockPanel.Dock="Left" IsVisible="{Binding IsGroup}" VerticalAlignment="Center"
                             Data="M0,2 L5,2 L6.5,3.5 L13,3.5 L13,11 L0,11 Z" Fill="#D7B25A"
                             Stretch="Uniform" Width="14" Height="12" />
-                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-                    </StackPanel>
+                      <TextBlock DockPanel.Dock="Left" IsVisible="{Binding IsText}" Text="T" FontFamily="Georgia" FontWeight="Bold"
+                                 Foreground="#9CDCFE" VerticalAlignment="Center"
+                                 ToolTip.Tip="Text layer — click its text with the Text tool (T) to edit it" />
+                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
                     <TextBlock Text="{Binding BlendModeLabel}" Foreground="#777" FontSize="10" />
                   </StackPanel>
                   <Border Grid.Column="4" IsVisible="{Binding HasFilters}" Margin="0,0,6,0"

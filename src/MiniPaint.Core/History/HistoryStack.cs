@@ -21,9 +21,19 @@ public sealed class HistoryStack
 
     public event Action? Changed;
 
+    /// <summary>
+    /// Raised before a command is executed, recorded, undone or redone, so work still in progress (a
+    /// text being typed) can be recorded first.
+    /// </summary>
+    public event Action? Changing;
+
+    /// <summary>The command the next <see cref="Undo"/> takes back.</summary>
+    public IEditCommand? Latest => CanUndo ? _undo[^1] : null;
+
     public void Execute(IEditCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
+        Changing?.Invoke();
         command.Execute();
         Push(command);
     }
@@ -34,6 +44,7 @@ public sealed class HistoryStack
     public void Record(IEditCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
+        Changing?.Invoke();
         Push(command);
     }
 
@@ -49,6 +60,7 @@ public sealed class HistoryStack
 
     public void Undo()
     {
+        Changing?.Invoke();
         if (!CanUndo) return;
         var cmd = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
@@ -60,6 +72,7 @@ public sealed class HistoryStack
 
     public void Redo()
     {
+        Changing?.Invoke();
         if (!CanRedo) return;
         var cmd = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);

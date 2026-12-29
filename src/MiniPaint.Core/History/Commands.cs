@@ -4,6 +4,7 @@ using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Selection;
+using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.History;
 
@@ -313,17 +314,22 @@ public sealed class TransformLayerCommand : IEditCommand
     private readonly byte[]? _maskBefore;
     private readonly byte[]? _maskAfter;
     private readonly int _beforeOx, _beforeOy, _afterOx, _afterOy;
+    private readonly LayerText? _textBefore;
+    private readonly LayerText? _textAfter;
     private readonly Action? _onChanged;
 
     public string Name => "Free Transform";
 
-    /// <summary>The masks (null without one) are transformed with the pixels.</summary>
+    /// <summary>The masks (null without one) and the text of a text layer are transformed with the pixels.</summary>
     public TransformLayerCommand(
         Layer layer,
         PixelBuffer before, byte[]? maskBefore, int beforeOx, int beforeOy,
         PixelBuffer after, byte[]? maskAfter, int afterOx, int afterOy,
-        Action? onChanged = null)
+        Action? onChanged = null,
+        LayerText? textBefore = null, LayerText? textAfter = null)
     {
+        _textBefore = textBefore;
+        _textAfter = textAfter;
         _layer = layer;
         _before = before;
         _after = after;
@@ -341,6 +347,7 @@ public sealed class TransformLayerCommand : IEditCommand
         _layer.ReplacePixels(_after.Clone(), (byte[]?)_maskAfter?.Clone());
         _layer.OffsetX = _afterOx;
         _layer.OffsetY = _afterOy;
+        _layer.RestoreText(_textAfter);
         _onChanged?.Invoke();
     }
 
@@ -349,6 +356,74 @@ public sealed class TransformLayerCommand : IEditCommand
         _layer.ReplacePixels(_before.Clone(), (byte[]?)_maskBefore?.Clone());
         _layer.OffsetX = _beforeOx;
         _layer.OffsetY = _beforeOy;
+        _layer.RestoreText(_textBefore);
+        _onChanged?.Invoke();
+    }
+}
+
+/// <summary>Everything a layer holds itself: name, pixels, mask, place and text (not its opacity, filters…).</summary>
+public sealed class LayerContent
+{
+    private readonly string _name;
+    private readonly PixelBuffer _pixels;
+    private readonly byte[]? _mask;
+    private readonly int _offsetX, _offsetY;
+    private readonly LayerText? _text;
+
+    private LayerContent(Layer layer)
+    {
+        _name = layer.Name;
+        _pixels = layer.Pixels.Clone();
+        _mask = (byte[]?)layer.Mask?.Clone();
+        _offsetX = layer.OffsetX;
+        _offsetY = layer.OffsetY;
+        _text = layer.Text;
+    }
+
+    public static LayerContent Capture(Layer layer) => new(layer);
+
+    public void RestoreInto(Layer layer)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        layer.Name = _name;
+        layer.ReplacePixels(_pixels.Clone(), (byte[]?)_mask?.Clone());
+        layer.OffsetX = _offsetX;
+        layer.OffsetY = _offsetY;
+        layer.RestoreText(_text);
+    }
+}
+
+/// <summary>Edit, restyle or rasterize a text layer (its whole content before and after).</summary>
+public sealed class LayerContentCommand : IEditCommand
+{
+    private readonly LayerContent _before;
+    private LayerContent _after;
+    private readonly Action? _onChanged;
+
+    public string Name { get; }
+    public Layer Layer { get; }
+
+    public LayerContentCommand(string name, Layer layer, LayerContent before, LayerContent after, Action? onChanged = null)
+    {
+        Name = name;
+        Layer = layer;
+        _before = before;
+        _after = after;
+        _onChanged = onChanged;
+    }
+
+    /// <summary>Make this step end at another state (a slider or color picker being dragged is one step).</summary>
+    public void Extend(LayerContent after) => _after = after;
+
+    public void Execute()
+    {
+        _after.RestoreInto(Layer);
+        _onChanged?.Invoke();
+    }
+
+    public void Undo()
+    {
+        _before.RestoreInto(Layer);
         _onChanged?.Invoke();
     }
 }
@@ -630,7 +705,8 @@ internal sealed class DocumentSnapshot : IDisposable
                 layer.Pixels.Clone(),
                 (byte[]?)layer.Mask?.Clone(),
                 layer.OffsetX,
-                layer.OffsetY);
+                layer.OffsetY,
+                layer.Text);
         }
 
         return new DocumentSnapshot(document.Width, document.Height, layers);
@@ -648,6 +724,7 @@ internal sealed class DocumentSnapshot : IDisposable
             layer.ReplacePixels(snap.Pixels.Clone(), (byte[]?)snap.Mask?.Clone());
             layer.OffsetX = snap.OffsetX;
             layer.OffsetY = snap.OffsetY;
+            layer.RestoreText(snap.Text);
         }
     }
 
@@ -660,12 +737,13 @@ internal sealed class DocumentSnapshot : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private sealed class LayerSnap(Guid id, PixelBuffer pixels, byte[]? mask, int offsetX, int offsetY)
+    private sealed class LayerSnap(Guid id, PixelBuffer pixels, byte[]? mask, int offsetX, int offsetY, LayerText? text)
     {
         public Guid Id { get; } = id;
         public PixelBuffer Pixels { get; } = pixels;
         public byte[]? Mask { get; } = mask;
         public int OffsetX { get; } = offsetX;
         public int OffsetY { get; } = offsetY;
+        public LayerText? Text { get; } = text;
     }
 }

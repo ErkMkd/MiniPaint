@@ -7,6 +7,7 @@ using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Project;
 using MiniPaint.Core.Selection;
 using MiniPaint.Core.Transform;
+using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Document;
 
@@ -26,6 +27,16 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Selection coverage as an RGBA buffer, baked with the float so the marquee follows it.</summary>
     private PixelBuffer? _selectionTransformMask;
 
+    /// <summary>Text edit in progress: the pending "Add Text" step of a new layer, or an existing layer as it was.</summary>
+    private InsertNodeCommand? _newTextLayer;
+    private LayerContent? _textBefore;
+    private bool _dirtyBeforeText;
+
+    /// <summary>Style changes closer together than this are one undo step.</summary>
+    private const int StyleStepMilliseconds = 1000;
+    private LayerContentCommand? _lastStyleStep;
+    private long _lastStyleTime;
+
     public PaintDocument Document { get; }
     public SelectionState Selection { get; } = new();
     public HistoryStack History { get; } = new();
@@ -37,6 +48,10 @@ public sealed class DocumentWorkspace : IDisposable
 
     public SelectionEditSession? ActiveSelectionEdit { get; private set; }
     public bool IsEditingSelection => ActiveSelectionEdit is not null;
+
+    /// <summary>The text layer being typed in, if any. Any other change to the document ends it first.</summary>
+    public TextEditSession? ActiveTextEdit { get; private set; }
+    public bool IsEditingText => ActiveTextEdit is not null;
 
     public double Zoom { get; private set; } = 1.0;
     public double PanX { get; set; }
@@ -53,6 +68,7 @@ public sealed class DocumentWorkspace : IDisposable
     {
         Document = document ?? throw new ArgumentNullException(nameof(document));
         History.Changed += OnHistoryChanged;
+        History.Changing += CommitTextEdit;
     }
 
     private void OnHistoryChanged()
@@ -163,7 +179,7 @@ public sealed class DocumentWorkspace : IDisposable
     public void Cut(ImageClipboard clipboard)
     {
         var layer = Document.ActiveLayer;
-        if (layer is null || !Selection.HasSelection) return;
+        if (layer is null || layer.IsText || !Selection.HasSelection) return;
 
         var before = layer.Pixels.Clone();
         var pixels = SelectionOps.CutFromActiveLayer(Document, Selection);
@@ -188,6 +204,7 @@ public sealed class DocumentWorkspace : IDisposable
     {
         ArgumentNullException.ThrowIfNull(below);
         ArgumentNullException.ThrowIfNull(node);
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(below)) return false;
         var (parent, index) = Document.PositionOf(below);
         History.Execute(new InsertNodeCommand(name, Document, node, parent, index + 1, NotifyChanged));
@@ -214,18 +231,25 @@ public sealed class DocumentWorkspace : IDisposable
 
     private void AddAtActive(LayerNode node, string name)
     {
+        CommitTextEdit();
+        History.Execute(InsertAtActive(node, name));
+    }
+
+    private InsertNodeCommand InsertAtActive(LayerNode node, string name)
+    {
         var (parent, index) = Document.ActiveNode switch
         {
             LayerGroup group => (group, group.Children.Count),
             { } active => (Document.PositionOf(active).Parent, Document.PositionOf(active).Index + 1),
             null => (Document.Root, Document.Root.Children.Count)
         };
-        History.Execute(new InsertNodeCommand(name, Document, node, parent, index, NotifyChanged));
+        return new InsertNodeCommand(name, Document, node, parent, index, NotifyChanged);
     }
 
     /// <summary>Layer → Group Layer: put <paramref name="node"/> into a new group at its place (one undo step).</summary>
     public LayerGroup? GroupNode(LayerNode node, string groupName)
     {
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(node)) return null;
         var (parent, index) = Document.PositionOf(node);
         var group = new LayerGroup(groupName);
@@ -240,6 +264,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Layer → Ungroup: the group's content takes its place, the group goes (one undo step).</summary>
     public bool Ungroup(LayerGroup group)
     {
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(group)) return false;
         var (parent, index) = Document.PositionOf(group);
         var steps = new List<IEditCommand>();
@@ -262,6 +287,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Move Up / Move Down through the stack, in and out of open groups. False at the end.</summary>
     public bool MoveNode(LayerNode node, bool up)
     {
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(node)) return false;
         if ((up ? Document.StepUp(node) : Document.StepDown(node)) is not { } target) return false;
         History.Execute(new MoveNodeCommand(up ? "Move Layer Up" : "Move Layer Down", Document, node, target.Parent, target.Index, NotifyChanged));
@@ -271,6 +297,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Delete a layer or a group with its content. False for the document's last layer.</summary>
     public bool DeleteNode(LayerNode node)
     {
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(node)) return false;
         int inside = node.SelfAndDescendants().OfType<Layer>().Count();
         if (inside > 0 && inside >= Document.Layers.Count) return false;
@@ -281,6 +308,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>A copy (with its content) just above the entry, made active.</summary>
     public LayerNode? DuplicateNode(LayerNode node)
     {
+        CommitTextEdit();
         if (IsTransforming || !IsInDocument(node)) return null;
         var copy = node.CloneNode();
         InsertNodeAbove(node, copy, node is LayerGroup ? "Duplicate Group" : "Duplicate Layer");
@@ -321,6 +349,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// </summary>
     public bool AddLayerMask()
     {
+        CommitTextEdit();
         var layer = Document.ActiveLayer;
         if (layer is null || layer.HasMask || IsTransforming) return false;
         var mask = Selection.HasSelection
@@ -333,17 +362,22 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Layer → Delete Layer Mask: the layer shows whole again.</summary>
     public bool DeleteLayerMask()
     {
+        CommitTextEdit();
         var layer = Document.ActiveLayer;
         if (layer?.Mask is not { } mask || IsTransforming) return false;
         History.Execute(new LayerMaskCommand("Delete Layer Mask", layer, (byte[])mask.Clone(), null, NotifyChanged));
         return true;
     }
 
-    /// <summary>Layer → Apply Layer Mask: bake it into the layer's transparency, then remove it.</summary>
+    /// <summary>
+    /// Layer → Apply Layer Mask: bake it into the layer's transparency, then remove it. Not for a
+    /// text layer: its pixels are drawn from the text.
+    /// </summary>
     public bool ApplyLayerMask()
     {
+        CommitTextEdit();
         var layer = Document.ActiveLayer;
-        if (layer?.Mask is not { } mask || IsTransforming) return false;
+        if (layer?.Mask is not { } mask || layer.IsText || IsTransforming) return false;
         var before = layer.Pixels.Clone();
         var after = layer.Pixels.Clone();
         LayerMask.ApplyTo(after, mask);
@@ -357,6 +391,7 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>Start a mask brush stroke on the active layer (a mask is added when it has none).</summary>
     public bool BeginMaskStroke(MaskBrushOptions options)
     {
+        CommitTextEdit();
         var layer = Document.ActiveLayer;
         if (layer is null || IsTransforming || ActiveMaskStroke is not null) return false;
         if (IsEditingSelection)
@@ -385,8 +420,238 @@ public sealed class DocumentWorkspace : IDisposable
             NotifyChanged();
     }
 
+    // --- Text layers ---
+
+    /// <summary>The topmost visible text layer whose text block holds a document point.</summary>
+    public Layer? TextLayerAt(double docX, double docY)
+    {
+        for (int i = Document.Layers.Count - 1; i >= 0; i--)
+        {
+            var layer = Document.Layers[i];
+            if (layer.Text is not { } text || !IsShown(layer)) continue;
+            var (x, y) = text.Matrix.Unmap(docX - layer.OffsetX - text.AnchorX, docY - layer.OffsetY - text.AnchorY);
+            var frame = TextLayout.Create(text.Content).Frame;
+            if (x >= frame.Left && x <= frame.Right && y >= frame.Top && y <= frame.Bottom)
+                return layer;
+        }
+        return null;
+    }
+
+    private static bool IsShown(LayerNode node)
+    {
+        for (LayerNode? n = node; n is not null; n = n.Parent)
+        {
+            if (!n.IsVisible) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Start typing a new text layer above the active one, anchored at a document point
+    /// (<paramref name="boxWidth"/> 0 = no wrapping). It is added for good, as one undo step, when the
+    /// edit is committed with some text.
+    /// </summary>
+    public void BeginNewText(TextStyle style, double x, double y, float boxWidth)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        CommitTextEdit();
+        if (IsTransforming) return;
+        if (IsEditingSelection)
+            CommitSelectionEdit();
+
+        var layer = new Layer("Text", 1, 1);
+        var session = new TextEditSession(layer, new TextContent("", style.Sanitized(), boxWidth), x, y, TextMatrix.Identity, OnTextEdited, OnTextFailed);
+        Reveal(Document.ActiveNode);
+        _dirtyBeforeText = Document.IsDirty;
+        _newTextLayer = InsertAtActive(layer, "Add Text");
+        ActiveTextEdit = session;
+        _newTextLayer.Execute();
+        session.Render();
+    }
+
+    /// <summary>Edit the text of a text layer, which becomes the active layer. False for another layer.</summary>
+    public bool BeginTextEdit(Layer layer)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        CommitTextEdit();
+        if (layer.Text is not { } text || IsTransforming || !IsInDocument(layer)) return false;
+        if (IsEditingSelection)
+            CommitSelectionEdit();
+
+        var session = new TextEditSession(layer, text.Content,
+            layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix, OnTextEdited, OnTextFailed);
+        Reveal(layer.Parent);
+        _dirtyBeforeText = Document.IsDirty;
+        _textBefore = LayerContent.Capture(layer);
+        Document.ActiveLayerId = layer.Id;
+        ActiveTextEdit = session;
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Open the groups around an entry (and the entry itself): what is being edited shows in the layers panel.</summary>
+    private static void Reveal(LayerNode? node)
+    {
+        for (; node is not null; node = node.Parent)
+        {
+            if (node is LayerGroup group)
+                group.IsExpanded = true;
+        }
+    }
+
+    /// <summary>
+    /// A change of a text could not be drawn (unusable font, not enough memory). The text stays as it
+    /// was before that change. Without a handler the exception goes on to the caller.
+    /// </summary>
+    public event Action<Exception>? TextFailed;
+
+    private bool OnTextFailed(Exception exception)
+    {
+        if (TextFailed is not { } handler) return false;
+        handler(exception);
+        return true;
+    }
+
+    private void OnTextEdited()
+    {
+        InvalidateComposite();
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// End the text edit and keep it, as one undo step (none when the text is as before). A new text
+    /// left empty is dropped; an existing one that was emptied is deleted (or kept as it was when it is
+    /// the only layer).
+    /// </summary>
+    public void CommitTextEdit()
+    {
+        if (ActiveTextEdit is not { } session) return;
+        if (_newTextLayer is null && !session.IsModified)
+        {
+            // Also after changes that were undone: they drew the text again, which is not the same
+            // image when its font is missing.
+            CancelTextEdit();
+            return;
+        }
+        var layer = session.Layer;
+        bool empty = string.IsNullOrWhiteSpace(session.Text);
+        if (empty && (_newTextLayer is not null || Document.Layers.Count == 1))
+        {
+            CancelTextEdit();
+            return;
+        }
+
+        var insert = _newTextLayer;
+        var before = _textBefore;
+        ClearTextEdit();
+
+        if (insert is not null)
+        {
+            layer.Name = LayerText.NameFor(session.Content);
+            History.Record(insert);
+        }
+        else if (empty)
+        {
+            before!.RestoreInto(layer);
+            History.Execute(new DeleteNodeCommand(Document, layer, NotifyChanged));
+        }
+        else
+        {
+            if (LayerText.IsAutoName(layer.Name, session.InitialContent))
+                layer.Name = LayerText.NameFor(session.Content);
+            History.Record(new LayerContentCommand("Edit Text", layer, before!, LayerContent.Capture(layer), NotifyChanged));
+        }
+    }
+
+    /// <summary>End the text edit and put everything back as it was before it.</summary>
+    public void CancelTextEdit()
+    {
+        if (ActiveTextEdit is not { } session) return;
+        var insert = _newTextLayer;
+        var before = _textBefore;
+        bool dirty = _dirtyBeforeText;
+        ClearTextEdit();
+
+        if (insert is not null)
+        {
+            insert.Undo();
+            session.Layer.Dispose();
+        }
+        else
+        {
+            before!.RestoreInto(session.Layer);
+        }
+        InvalidateComposite();
+        Document.IsDirty = dirty;
+        Changed?.Invoke();
+    }
+
+    private void ClearTextEdit()
+    {
+        ActiveTextEdit = null;
+        _newTextLayer = null;
+        _textBefore = null;
+    }
+
+    /// <summary>
+    /// Restyle a text layer: through the edit in progress, else as one undo step. Quick successive
+    /// changes (dragging in the color picker) count as one step.
+    /// </summary>
+    public void SetTextStyle(Layer layer, TextStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        ArgumentNullException.ThrowIfNull(style);
+        if (ActiveTextEdit is { } session && ReferenceEquals(session.Layer, layer))
+        {
+            session.SetStyle(style);
+            return;
+        }
+        style = style.Sanitized();
+        if (layer.Text is not { } text || text.Content.Style == style || IsTransforming) return;
+
+        const string name = "Text Style";
+        long now = Environment.TickCount64;
+        var step = History.Latest as LayerContentCommand;
+        bool extend = step is not null && ReferenceEquals(step, _lastStyleStep) && ReferenceEquals(step.Layer, layer) &&
+                      !History.CanRedo && now - _lastStyleTime < StyleStepMilliseconds;
+        var before = extend ? null : LayerContent.Capture(layer);
+        try
+        {
+            layer.SetText(text.Content with { Style = style }, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix);
+        }
+        catch (Exception ex) when (OnTextFailed(ex))
+        {
+            return;
+        }
+        var after = LayerContent.Capture(layer);
+        if (extend)
+        {
+            step!.Extend(after);
+            NotifyChanged();
+        }
+        else
+        {
+            _lastStyleStep = new LayerContentCommand(name, layer, before!, after, NotifyChanged);
+            History.Record(_lastStyleStep);
+        }
+        _lastStyleTime = now;
+    }
+
+    /// <summary>Layer → Rasterize Text: the active text layer becomes ordinary pixels.</summary>
+    public bool RasterizeText()
+    {
+        CommitTextEdit();
+        var layer = Document.ActiveLayer;
+        if (layer is null || !layer.IsText || IsTransforming) return false;
+        var before = LayerContent.Capture(layer);
+        layer.RestoreText(null);
+        History.Record(new LayerContentCommand("Rasterize Text", layer, before, LayerContent.Capture(layer), NotifyChanged));
+        return true;
+    }
+
     public Layer? Paste(ImageClipboard clipboard, int? atX = null, int? atY = null)
     {
+        CommitTextEdit();
         var clone = clipboard.PeekClone();
         if (clone is null) return null;
 
@@ -500,6 +765,7 @@ public sealed class DocumentWorkspace : IDisposable
 
     public bool BeginSelectionEdit()
     {
+        CommitTextEdit();
         if (IsTransforming) return false;
         if (ActiveSelectionEdit is not null) return true;
         if (!Selection.HasSelection) return false;
@@ -537,6 +803,7 @@ public sealed class DocumentWorkspace : IDisposable
 
     public void SaveProject(string path)
     {
+        CommitTextEdit();
         ProjectSerializer.Save(Document, path);
         MarkSaved();
     }
@@ -544,16 +811,17 @@ public sealed class DocumentWorkspace : IDisposable
     public bool BeginTransform()
     {
         if (ActiveTransform is not null) return true;
+        CommitTextEdit();
         if (IsEditingSelection)
             CancelSelectionEdit();
         var layer = Document.ActiveLayer;
         if (layer is null) return false;
 
-        if (Selection.HasSelection)
+        // The pixels of a text layer cannot be lifted out of it: it is transformed whole.
+        if (Selection.HasSelection && !layer.IsText)
             return BeginSelectionTransform(layer);
 
         ActiveTransform = new FreeTransformSession(layer);
-        Selection.Clear();
         Changed?.Invoke();
         return true;
     }
@@ -595,6 +863,12 @@ public sealed class DocumentWorkspace : IDisposable
         ActiveTransform.Layer.ReplacePixels(pixels, ActiveTransform.BakeMask());
         ActiveTransform.Layer.OffsetX = ox;
         ActiveTransform.Layer.OffsetY = oy;
+        if (ActiveTransform.OriginalText is { } text)
+        {
+            var (x, y) = ActiveTransform.MapPoint(
+                ActiveTransform.OriginalOffsetX + text.AnchorX, ActiveTransform.OriginalOffsetY + text.AnchorY);
+            ActiveTransform.Layer.TransformText(text, x, y, ActiveTransform.LinearPart);
+        }
         if (IsSelectionTransform)
             SyncSelectionToTransformBounds();
         InvalidateComposite();
@@ -624,6 +898,7 @@ public sealed class DocumentWorkspace : IDisposable
         session.Layer.ReplacePixels(session.OriginalPixels.Clone(), (byte[]?)session.OriginalMask?.Clone());
         session.Layer.OffsetX = session.OriginalOffsetX;
         session.Layer.OffsetY = session.OriginalOffsetY;
+        session.Layer.RestoreText(session.OriginalText);
         ActiveTransform = null;
         session.Dispose();
         InvalidateComposite();
@@ -678,6 +953,7 @@ public sealed class DocumentWorkspace : IDisposable
         var maskBefore = (byte[]?)session.OriginalMask?.Clone();
         int beforeOx = session.OriginalOffsetX;
         int beforeOy = session.OriginalOffsetY;
+        var textBefore = session.OriginalText;
         var layerAfter = layer.Pixels.Clone();
         var maskAfter = (byte[]?)layer.Mask?.Clone();
         int afterOx = layer.OffsetX;
@@ -687,7 +963,8 @@ public sealed class DocumentWorkspace : IDisposable
         session.Dispose();
 
         History.Record(new TransformLayerCommand(
-            layer, layerBefore, maskBefore, beforeOx, beforeOy, layerAfter, maskAfter, afterOx, afterOy, NotifyChanged));
+            layer, layerBefore, maskBefore, beforeOx, beforeOy, layerAfter, maskAfter, afterOx, afterOy, NotifyChanged,
+            textBefore, layer.Text));
         Document.IsDirty = true;
         Changed?.Invoke();
     }
@@ -722,6 +999,7 @@ public sealed class DocumentWorkspace : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        ClearTextEdit();
         if (ActiveTransform is not null)
             CancelTransform();
         if (ActiveSelectionEdit is not null)

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiniPaint.App.Controls;
@@ -14,6 +15,7 @@ using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Project;
 using MiniPaint.App.Services;
 using MiniPaint.Core.Selection;
+using MiniPaint.Core.Typography;
 using MiniPaint.Inpainting;
 using MiniPaint.Segmentation;
 
@@ -176,6 +178,41 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     public bool IsMaskBrushTool => CurrentTool == CanvasTool.MaskBrush;
 
+    // --- Text tool ---
+
+    /// <summary>Options bar of the Text tool; its style is also the one of the next new text.</summary>
+    public TextOptionsViewModel TextOptions { get; } = new();
+
+    public TextStyle TextStyle => TextOptions.Style;
+
+    public bool ShowTextOptions => CurrentTool == CanvasTool.Text && !IsTransforming;
+
+    /// <summary>An Edit menu command goes to the text being typed.</summary>
+    public event Action<TextEditAction>? TextActionRequested;
+
+    /// <summary>The canvas should get the keyboard back (a choice was made in the options bar).</summary>
+    public event Action? CanvasFocusRequested;
+
+    /// <summary>The active layer when the Text tool can restyle it.</summary>
+    private Layer? StyledTextLayer =>
+        CurrentTool == CanvasTool.Text && ActiveWorkspace?.Document.ActiveLayer is { IsText: true } layer ? layer : null;
+
+    private void OnTextStyleEdited(TextStyle style)
+    {
+        if (ActiveWorkspace is { } ws && StyledTextLayer is { } layer)
+            ws.SetTextStyle(layer, style);
+        OnPropertyChanged(nameof(TextStyle));
+    }
+
+    /// <summary>Show the style of the active text layer in the options bar.</summary>
+    private void SyncTextOptions()
+    {
+        TextOptions.IsEditing = ActiveWorkspace?.IsEditingText == true;
+        if (StyledTextLayer?.Text is not { } text) return;
+        TextOptions.Load(text.Content.Style);
+        OnPropertyChanged(nameof(TextStyle));
+    }
+
     partial void OnMaskBrushSizeValueChanged(decimal value) => OnPropertyChanged(nameof(MaskBrushOptions));
     partial void OnMaskBrushHardnessChanged(double value) => OnPropertyChanged(nameof(MaskBrushOptions));
     partial void OnMaskBrushOpacityChanged(double value) => OnPropertyChanged(nameof(MaskBrushOptions));
@@ -207,9 +244,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsObjectSelectTool));
         OnPropertyChanged(nameof(IsMaskBrushTool));
         OnPropertyChanged(nameof(ShowSelectionOptions));
+        OnPropertyChanged(nameof(ShowTextOptions));
+        SyncTextOptions();
     }
 
-    partial void OnIsTransformingChanged(bool value) => OnPropertyChanged(nameof(ShowSelectionOptions));
+    partial void OnIsTransformingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowSelectionOptions));
+        OnPropertyChanged(nameof(ShowTextOptions));
+    }
+
     partial void OnIsEditingSelectionChanged(bool value) => OnPropertyChanged(nameof(ShowSelectionOptions));
 
     public DocumentWorkspace? ActiveWorkspace => SelectedTab?.Workspace;
@@ -218,6 +262,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         SelectedWandSample = WandSamples[0];
         _manager.Changed += RefreshFromManager;
+        TextOptions.StyleEdited += OnTextStyleEdited;
         // Demo document on first run is created from the window Opened handler.
     }
 
@@ -273,15 +318,51 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             SelectedBlendOption = null;
             return;
         }
-        ActiveWorkspace.Document.ActiveLayerId = value.Id;
+        var ws = ActiveWorkspace;
+        ws.Document.ActiveLayerId = value.Id;
+        if (ws.ActiveTextEdit is { } edit && edit.Layer.Id != value.Id)
+        {
+            // Another layer was chosen in the panel: the typed text is kept. Not from here, because that
+            // can remove a row (a text left empty) while the list is still changing its selection.
+            Dispatcher.UIThread.Post(() => EndTextEditFor(ws, edit, value.Id));
+        }
         foreach (var l in Layers)
             l.IsActive = l.Id == value.Id;
         RefreshNodeFilters();
         SelectedBlendOption = BlendModeNames.GetOption(value.BlendMode);
         TransformOpacity = value.Opacity;
+        SyncTextOptions();
         // No InvalidateComposite: the active layer does not change the merged image, and
         // recompositing here re-ran the whole pipeline (dither included) on every UI refresh.
         UpdateStatus();
+    }
+
+    private void EndTextEditFor(DocumentWorkspace ws, TextEditSession edit, Guid chosenId)
+    {
+        if (!ReferenceEquals(ws.ActiveTextEdit, edit)) return;
+        ws.CommitTextEdit();
+        if (ws.Document.FindNode(chosenId) is null) return;
+        ws.Document.ActiveLayerId = chosenId; // dropping an empty text selects the layer from before it
+        RefreshLayers();
+        UpdateStatus();
+    }
+
+    /// <summary>
+    /// Keep the text being typed before another change of <paramref name="node"/>, so the change is a
+    /// step after it. False when the entry went away with it (a text left empty).
+    /// </summary>
+    private bool EndTextEditBefore(LayerNode node)
+    {
+        if (ActiveWorkspace is not { } ws) return false;
+        ws.CommitTextEdit();
+        return ws.Document.FindNode(node.Id) is not null;
+    }
+
+    private void OnTextFailed(Exception exception)
+    {
+        AppLog.Error("Text could not be drawn", exception);
+        StatusText = "This text could not be drawn with these settings — it stays as it was.";
+        Dispatcher.UIThread.Post(SyncTextOptions); // the options bar shows the refused choice
     }
 
     private void RefreshFromManager()
@@ -290,8 +371,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var existing = Tabs.Select(t => t.Workspace).ToHashSet();
         foreach (var ws in _manager.Workspaces)
         {
-            if (!existing.Contains(ws))
-                Tabs.Add(new DocumentTabViewModel(ws));
+            if (existing.Contains(ws)) continue;
+            ws.TextFailed += OnTextFailed;
+            Tabs.Add(new DocumentTabViewModel(ws));
         }
 
         for (int i = Tabs.Count - 1; i >= 0; i--)
@@ -379,6 +461,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var node = ActiveWorkspace?.Document.ActiveNode;
         var filters = node?.Filters;
+        FiltersHeader = node is null ? "Filters" : $"Filters — {node.Name}"; // follows a rename too
         if (ReferenceEquals(node, _filtersNode) && ReferenceEquals(filters, _filtersShown)) return;
         _filtersNode = node;
         _filtersShown = filters;
@@ -389,7 +472,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 NodeFilters.Add(new FilterItemViewModel(filters[i], i));
         }
         HasNodeFilters = NodeFilters.Count > 0;
-        FiltersHeader = node is null ? "Filters" : $"Filters — {node.Name}";
     }
 
     public void UpdateStatus(int? cursorX = null, int? cursorY = null)
@@ -414,6 +496,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             CursorText = $"{cx}, {cy}";
         IsTransforming = ws.IsTransforming;
         IsEditingSelection = ws.IsEditingSelection;
+        SyncTextOptions();
         if (ws.ActiveTransform is { } t)
         {
             TransformOpacity = ws.IsSelectionTransform
@@ -437,7 +520,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             TransformInfo = "";
             SelectionEditInfo = "";
             StatusText = _busyStatus ??
-                (CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
+                (ws.IsEditingText
+                    ? "Typing text — Esc or Ctrl+Enter when done · Ctrl+drag moves it · drag an edge to wrap"
+                    : CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
                     ? "Mask Brush paints a layer's mask — select a layer, not a group"
                     : ws.Document.IsDirty ? "Modified" : "Saved");
         }
@@ -545,6 +630,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var ws = ActiveWorkspace;
         if (ws is null || _window is null) return;
+        ws.CommitTextEdit();
 
         var path = ws.Document.ProjectPath;
         if (string.IsNullOrEmpty(path))
@@ -754,6 +840,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var ws = ActiveWorkspace;
         if (ws is null || _window is null) return;
+        ws.CommitTextEdit();
 
         if (ws.IsTransforming) ws.CancelTransform();
         if (ws.IsEditingSelection) ws.CancelSelectionEdit();
@@ -815,6 +902,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         if (ws.IsTransforming) ws.CancelTransform();
         if (ws.IsEditingSelection) ws.CancelSelectionEdit();
+
+        ws.CommitTextEdit();
 
         // Ensure a palette exists before editing (quantizes once if needed).
         using var composite = CompositionEngine.Composite(ws.Document);
@@ -885,6 +974,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         if (ws.IsTransforming) ws.CancelTransform();
         if (ws.IsEditingSelection) ws.CancelSelectionEdit();
+        ws.CommitTextEdit();
 
         var vm = new ResizeDocumentViewModel(mode, ws.Document.Width, ws.Document.Height);
         var dlg = new Views.ResizeDocumentWindow(vm);
@@ -961,6 +1051,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
                 if (ws.IsTransforming) ws.CancelTransform();
                 if (ws.IsEditingSelection) ws.CancelSelectionEdit();
+                ws.CommitTextEdit();
 
                 StatusText = $"Resizing {i + 1}/{workspaces.Count}: {ws.Document.Name}…";
                 AppLog.Info($"Resize All: '{ws.Document.Name}' {ws.Document.Width}x{ws.Document.Height} → {w}x{h}");
@@ -1032,12 +1123,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void Copy()
     {
+        if (RouteToText(TextEditAction.Copy)) return;
         ActiveWorkspace?.Copy(_manager.Clipboard);
     }
 
     [RelayCommand]
     private void Cut()
     {
+        if (RouteToText(TextEditAction.Cut)) return;
+        if (ActiveWorkspace is { Selection.HasSelection: true, Document.ActiveLayer.IsText: true })
+        {
+            StatusText = RasterizeFirst;
+            return;
+        }
         ActiveWorkspace?.Cut(_manager.Clipboard);
         RefreshLayers();
     }
@@ -1045,6 +1143,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void Paste()
     {
+        if (RouteToText(TextEditAction.Paste)) return;
         ActiveWorkspace?.Paste(_manager.Clipboard);
         RefreshLayers();
     }
@@ -1052,6 +1151,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SelectAll()
     {
+        if (RouteToText(TextEditAction.SelectAll)) return;
         if (ActiveWorkspace?.IsEditingSelection == true)
             ActiveWorkspace.CancelSelectionEdit();
         ActiveWorkspace?.SelectAll();
@@ -1109,6 +1209,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void Undo()
     {
+        if (ActiveWorkspace?.ActiveTextEdit is { } text)
+        {
+            text.Undo();
+            return;
+        }
         // Photoshop: undo during a transform cancels it instead of stepping back through history.
         if (CancelPendingTransform()) return;
         ActiveWorkspace?.History.Undo();
@@ -1118,6 +1223,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void Redo()
     {
+        if (ActiveWorkspace?.ActiveTextEdit is { } text)
+        {
+            text.Redo();
+            return;
+        }
         if (CancelPendingTransform()) return;
         ActiveWorkspace?.History.Redo();
         RefreshLayers();
@@ -1216,6 +1326,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public void ToggleGroupExpanded(LayerItemViewModel item)
     {
         if (item.Node is not LayerGroup group) return;
+        ActiveWorkspace?.CommitTextEdit(); // its layer may be in this group
         group.IsExpanded = !group.IsExpanded;
         RefreshLayers();
     }
@@ -1260,6 +1371,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ws is null || _window is null) return;
         if (ws.IsTransforming) ws.CancelTransform();
         if (ws.IsEditingSelection) ws.CommitSelectionEdit();
+        ws.CommitTextEdit();
 
         var original = node.Filters;
         IReadOnlyList<LayerFilter> With(LayerFilter filter) =>
@@ -1314,6 +1426,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ws is null || item is null) return;
         // Set visibility to the checkbox-bound VM value (already flipped by binding).
         bool target = item.IsVisible;
+        if (!EndTextEditBefore(item.Node)) return;
         // Revert VM briefly so command captures correct "before"
         item.Node.IsVisible = !target;
         ws.History.Execute(LayerPropertyCommand.Visibility(item.Node, target, ws.NotifyChanged));
@@ -1325,15 +1438,106 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         var ws = ActiveWorkspace;
         if (ws?.Document.ActiveNode is not { } layer || string.IsNullOrWhiteSpace(name)) return;
+        if (!EndTextEditBefore(layer)) return;
         ws.History.Execute(LayerPropertyCommand.Rename(layer, name.Trim(), ws.NotifyChanged));
         RefreshLayers();
+    }
+
+    /// <summary>Another tool takes over: cancel a transform, keep a moved selection outline and typed text.</summary>
+    private void EndCanvasModes()
+    {
+        if (ActiveWorkspace is not { } ws) return;
+        if (ws.IsTransforming) ws.CancelTransform();
+        if (ws.IsEditingSelection) ws.CommitSelectionEdit();
+        ws.CommitTextEdit();
+    }
+
+    // --- Text ---
+
+    private const string RasterizeFirst = "This is a text layer: Layer → Rasterize Text turns it into pixels first.";
+
+    private bool RouteToText(TextEditAction action)
+    {
+        if (ActiveWorkspace?.IsEditingText != true) return false;
+        TextActionRequested?.Invoke(action);
+        return true;
+    }
+
+    [RelayCommand]
+    private void SetToolText()
+    {
+        EndCanvasModes();
+        CurrentTool = CanvasTool.Text;
+        SyncTransformUi();
+    }
+
+    [RelayCommand]
+    private void CommitText()
+    {
+        ActiveWorkspace?.CommitTextEdit();
+        SyncTransformUi();
+        CanvasFocusRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private void CancelText()
+    {
+        ActiveWorkspace?.CancelTextEdit();
+        SyncTransformUi();
+        CanvasFocusRequested?.Invoke();
+    }
+
+    [RelayCommand]
+    private void RasterizeText()
+    {
+        if (ActiveWorkspace is not { } ws) return;
+        StatusText = ws.RasterizeText()
+            ? "Text turned into pixels — Undo makes it editable again"
+            : "The active layer is not a text layer.";
+        RefreshLayers();
+    }
+
+    /// <summary>
+    /// Font viewer: every choice shows at once on the text being edited (or the active text layer);
+    /// OK keeps it, Cancel puts the font back. Without a text, it sets the font of the next one.
+    /// </summary>
+    [RelayCommand]
+    private async Task FontViewerAsync()
+    {
+        if (_window is null) return;
+        if (ActiveWorkspace?.IsTransforming == true) return;
+        if (CurrentTool != CanvasTool.Text)
+            SetToolText();
+
+        // On a text layer that is not being typed in, the choice is a text edit of its own (one undo step).
+        var ws = ActiveWorkspace;
+        bool ownEdit = ws is { IsEditingText: false } && StyledTextLayer is { } layer && ws.BeginTextEdit(layer);
+        var edit = ws?.ActiveTextEdit;
+        var before = TextOptions.Style;
+        var vm = new FontViewerViewModel(before.FontFamily, before.Face, edit is { HasSelection: true } ? edit.SelectedText : edit?.Text);
+        vm.Changed += () => TextOptions.Edit(vm.ApplyTo(before));
+
+        edit?.EndStep();
+        var ok = await new Views.FontViewerWindow(vm).ShowDialog<bool?>(_window);
+        edit?.EndStep();
+        if (ok != true)
+        {
+            if (ownEdit) ws!.CancelTextEdit();
+            else if (edit is null) TextOptions.Edit(before);
+            else if (edit.Content.Style != before) edit.Undo(); // the previews are one step of the edit
+        }
+        else if (ownEdit)
+        {
+            ws!.CommitTextEdit();
+        }
+        SyncTextOptions();
+        CanvasFocusRequested?.Invoke();
     }
 
     [RelayCommand]
     private void SetToolSelect()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.RectSelect;
         SyncTransformUi();
     }
@@ -1346,8 +1550,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             StatusText = "Object Selection needs the AI model: run scripts\\Get-Models.ps1, then rebuild.";
             return;
         }
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.ObjectSelect;
         SyncTransformUi();
         // Load the model and analyze the image now, so the first click answers at once.
@@ -1487,8 +1690,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetToolMaskBrush()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.MaskBrush;
         SyncTransformUi();
     }
@@ -1549,7 +1751,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ws is null) return;
         if (!ws.ApplyLayerMask())
         {
-            StatusText = "The active layer has no mask.";
+            StatusText = ws.Document.ActiveLayer is { IsText: true, HasMask: true } ? RasterizeFirst : "The active layer has no mask.";
             return;
         }
         RefreshLayers();
@@ -1559,8 +1761,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetToolPolygonLasso()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.PolygonLasso;
         SyncTransformUi();
     }
@@ -1568,8 +1769,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetToolMagicWand()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.MagicWand;
         SyncTransformUi();
     }
@@ -1597,8 +1797,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetToolMove()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.MoveLayer;
         SyncTransformUi();
     }
@@ -1606,8 +1805,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void SetToolPan()
     {
-        if (ActiveWorkspace?.IsTransforming == true) ActiveWorkspace.CancelTransform();
-        if (ActiveWorkspace?.IsEditingSelection == true) ActiveWorkspace.CommitSelectionEdit();
+        EndCanvasModes();
         CurrentTool = CanvasTool.Pan;
         SyncTransformUi();
     }
@@ -1733,6 +1931,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         // History command captures before/after explicitly (preview may already have set layer).
         item.Node.Opacity = from;
+        if (!EndTextEditBefore(item.Node)) return;
         ws.History.Execute(LayerPropertyCommand.Opacity(item.Node, from, to, ws.NotifyChanged));
         item.SyncFromModel();
         TransformOpacity = item.Opacity;
@@ -1753,6 +1952,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (!EndTextEditBefore(item.Node)) return;
         ws.History.Execute(LayerPropertyCommand.BlendModeChange(item.Node, blendMode, ws.NotifyChanged));
         item.SyncFromModel();
         SelectedBlendOption = BlendModeNames.GetOption(item.BlendMode);
