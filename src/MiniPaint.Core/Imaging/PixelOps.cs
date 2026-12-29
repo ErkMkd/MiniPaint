@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using MiniPaint.Core.Composition;
 using SkiaSharp;
 
@@ -63,8 +64,16 @@ public static class PixelOps
         var dstPx = dst.Pixels;
         var srcPx = src.PixelsReadOnly;
         int sy = y - offsetY;
+        bool plain = mask is null && opacity >= 1f && blendMode == BlendMode.Normal;
         for (int x = x0; x < x1; x++)
         {
+            if (plain)
+            {
+                x += CopyPlainPixels(
+                    MemoryMarshal.Cast<byte, uint>(srcPx).Slice(sy * src.Width + x - offsetX, x1 - x),
+                    MemoryMarshal.Cast<byte, uint>(dstPx)[(y * dst.Width + x)..]);
+                if (x >= x1) return;
+            }
             int sx = x - offsetX;
             int si = (sy * src.Width + sx) * 4;
             int di = (y * dst.Width + x) * 4;
@@ -90,6 +99,30 @@ public static class PixelOps
             dstPx[di + 2] = db;
             dstPx[di + 3] = da;
         }
+    }
+
+    /// <summary>
+    /// The start of a row, up to its first partly transparent pixel: opaque pixels replace what is below,
+    /// transparent ones leave it. Same result as blending them, many times faster (a page is mostly that).
+    /// </summary>
+    private static int CopyPlainPixels(ReadOnlySpan<uint> src, Span<uint> dst)
+    {
+        const uint lastTransparent = 0x00FFFFFF, firstOpaque = 0xFF000000; // alpha is the high byte
+        int done = 0;
+        while (done < src.Length)
+        {
+            var rest = src[done..];
+            int transparent = rest.IndexOfAnyExceptInRange(0u, lastTransparent);
+            if (transparent < 0) return src.Length;
+            rest = rest[transparent..];
+            done += transparent;
+            int opaque = rest.IndexOfAnyExceptInRange(firstOpaque, uint.MaxValue);
+            if (opaque < 0) opaque = rest.Length;
+            if (opaque == 0) return done;
+            rest[..opaque].CopyTo(dst[done..]);
+            done += opaque;
+        }
+        return done;
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using SkiaSharp;
 
@@ -312,7 +313,14 @@ public sealed class TextLayout
 
     // --- Drawing ---
 
-    public void Draw(SKCanvas canvas)
+    /// <summary>
+    /// Draw the text with its anchor at the origin. The characters go along with the glyphs: a PDF
+    /// canvas writes them, so the text can be searched and copied (ligatures and accents included).
+    /// </summary>
+    public void Draw(SKCanvas canvas) => Draw(canvas, replacements: null);
+
+    /// <param name="replacements">Fonts to draw with instead (same glyph numbers), for a PDF.</param>
+    internal void Draw(SKCanvas canvas, IReadOnlyDictionary<SKTypeface, SKTypeface>? replacements)
     {
         ArgumentNullException.ThrowIfNull(canvas);
         var color = _style.Color;
@@ -320,24 +328,42 @@ public sealed class TextLayout
         using var builder = new SKTextBlobBuilder();
         var ids = new List<ushort>();
         var points = new List<SKPoint>();
+        var utf8 = new List<byte>();
+        var characters = new List<uint>(); // per glyph: where its characters start in utf8
         bool any = false;
         foreach (var line in _lines)
         {
             for (int c = line.FirstCluster; c < line.EndCluster; c++)
             {
                 var cluster = _clusters[c];
+                int offset = utf8.Count;
                 for (int g = cluster.FirstGlyph; g < cluster.FirstGlyph + cluster.GlyphCount; g++)
                 {
                     ids.Add(_glyphs[g].Id);
                     points.Add(new SKPoint(cluster.X + _glyphs[g].X, line.Baseline + _glyphs[g].Y));
+                    characters.Add((uint)offset);
+                }
+                if (cluster.GlyphCount > 0)
+                {
+                    var text = _text.AsSpan(cluster.Start, cluster.Length);
+                    CollectionsMarshal.SetCount(utf8, offset + Encoding.UTF8.GetByteCount(text));
+                    Encoding.UTF8.GetBytes(text, CollectionsMarshal.AsSpan(utf8)[offset..]);
                 }
                 if (ids.Count > 0 && (c + 1 == line.EndCluster || _clusters[c + 1].Font != cluster.Font))
                 {
-                    builder.AddPositionedRun(
-                        System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ids), _fonts[cluster.Font],
-                        System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points));
+                    var font = _fonts[cluster.Font];
+                    using var replaced = replacements is not null && replacements.TryGetValue(font.Typeface, out var other)
+                        ? new SKFont(other, font.Size) { Edging = font.Edging, Hinting = font.Hinting, Subpixel = font.Subpixel, LinearMetrics = font.LinearMetrics }
+                        : null;
+                    var run = builder.AllocatePositionedTextRun(replaced ?? font, ids.Count, utf8.Count, null);
+                    CollectionsMarshal.AsSpan(ids).CopyTo(run.Glyphs);
+                    CollectionsMarshal.AsSpan(points).CopyTo(run.Positions);
+                    CollectionsMarshal.AsSpan(utf8).CopyTo(run.Text);
+                    CollectionsMarshal.AsSpan(characters).CopyTo(run.Clusters);
                     ids.Clear();
                     points.Clear();
+                    utf8.Clear();
+                    characters.Clear();
                     any = true;
                 }
             }
@@ -346,6 +372,19 @@ public sealed class TextLayout
         using var blob = builder.Build();
         if (blob is not null)
             canvas.DrawText(blob, 0, 0, paint);
+    }
+
+    /// <summary>Add the glyphs drawn, by font.</summary>
+    internal void CollectGlyphs(Dictionary<SKTypeface, HashSet<ushort>> used)
+    {
+        foreach (var cluster in _clusters)
+        {
+            var typeface = _fonts[cluster.Font].Typeface;
+            if (!used.TryGetValue(typeface, out var glyphs))
+                used[typeface] = glyphs = [];
+            for (int g = cluster.FirstGlyph; g < cluster.FirstGlyph + cluster.GlyphCount; g++)
+                glyphs.Add(_glyphs[g].Id);
+        }
     }
 
     // --- Caret ---

@@ -60,6 +60,7 @@ public static class ProjectSerializer
                 Name = document.Name,
                 Width = document.Width,
                 Height = document.Height,
+                Dpi = document.Dpi == PrintSize.DefaultDpi ? null : document.Dpi,
                 ActiveLayerIndex = tree
                     ? allNodes.FindIndex(n => n.Id == document.ActiveLayerId)
                     : IndexOf(layers, document.ActiveLayerId),
@@ -136,7 +137,8 @@ public static class ProjectSerializer
 
         var doc = new PaintDocument(manifest.Name ?? Path.GetFileNameWithoutExtension(path), manifest.Width, manifest.Height)
         {
-            ProjectPath = path
+            ProjectPath = path,
+            Dpi = manifest.Dpi ?? PrintSize.DefaultDpi
         };
 
         if (manifest.Nodes is { } nodes)
@@ -235,7 +237,7 @@ public static class ProjectSerializer
     }
 
     /// <summary>Merged layers with the document's image mode applied, as shown on the canvas.</summary>
-    private static PixelBuffer CompositeForExport(PaintDocument document)
+    internal static PixelBuffer CompositeForExport(PaintDocument document)
     {
         var composite = Composition.CompositionEngine.Composite(document);
         if (document.ColorSettings.Mode != ColorModeKind.Rgba)
@@ -375,6 +377,10 @@ public static class ProjectSerializer
         public string? Name { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
+
+        /// <summary>Left out at the default 72 dpi. Not a new version: older builds open the project without it.</summary>
+        public double? Dpi { get; set; }
+
         public int ActiveLayerIndex { get; set; }
         public string? ColorMode { get; set; }
         public int? ColorCount { get; set; }

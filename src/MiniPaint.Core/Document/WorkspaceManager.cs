@@ -39,9 +39,10 @@ public sealed class WorkspaceManager : IDisposable
         return Add(new DocumentWorkspace(doc));
     }
 
-    public DocumentWorkspace NewDocument(string name, int width, int height)
+    public DocumentWorkspace NewDocument(
+        string name, int width, int height, bool transparent = true, double dpi = PrintSize.DefaultDpi)
     {
-        var doc = PaintDocument.CreateBlank(name, width, height, transparent: true);
+        var doc = PaintDocument.CreateBlank(name, width, height, transparent, dpi);
         return Add(new DocumentWorkspace(doc));
     }
 

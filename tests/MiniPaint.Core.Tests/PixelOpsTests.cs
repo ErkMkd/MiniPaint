@@ -90,4 +90,43 @@ public class PixelOpsTests
         int j = buf.Offset(0, 0);
         Assert.Equal(255, px[j + 3]);
     }
+
+    /// <summary>Rows without mask, opacity or blend mode take a shortcut: it must give what blending each pixel gives.</summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(5, 3)]
+    [InlineData(-7, -2)]
+    public void BlendLayer_PlainPixels_SameAsBlendingEachOne(int offsetX, int offsetY)
+    {
+        var random = new Random(42);
+        using var source = Mixed(37, 11);
+        using var below = Mixed(37, 11);
+        var expected = below.PixelsReadOnly.ToArray();
+        for (int y = Math.Max(0, offsetY); y < Math.Min(11, 11 + offsetY); y++)
+        for (int x = Math.Max(0, offsetX); x < Math.Min(37, 37 + offsetX); x++)
+        {
+            int s = source.Offset(x - offsetX, y - offsetY), d = below.Offset(x, y);
+            var px = source.PixelsReadOnly;
+            PixelOps.BlendOver(
+                px[s], px[s + 1], px[s + 2], px[s + 3],
+                ref expected[d], ref expected[d + 1], ref expected[d + 2], ref expected[d + 3]);
+        }
+
+        PixelOps.BlendLayer(below, source, offsetX, offsetY, 1f);
+        Assert.Equal(expected, below.PixelsReadOnly.ToArray());
+
+        PixelBuffer Mixed(int width, int height)
+        {
+            var buffer = new PixelBuffer(width, height);
+            var bytes = buffer.Pixels;
+            random.NextBytes(bytes);
+            int alpha = 0;
+            for (int i = 3; i < bytes.Length; i += 4)
+            {
+                if (random.Next(4) == 0) alpha = random.Next(3) switch { 0 => 0, 1 => 255, _ => random.Next(256) };
+                bytes[i] = (byte)alpha; // runs of transparent, opaque and partly transparent pixels
+            }
+            return buffer;
+        }
+    }
 }

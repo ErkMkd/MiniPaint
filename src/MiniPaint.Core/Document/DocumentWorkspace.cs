@@ -801,6 +801,9 @@ public sealed class DocumentWorkspace : IDisposable
         ProjectSerializer.ExportJpeg(Document, path, quality);
     }
 
+    /// <summary>One-page PDF at the document's print size, with real text (see <see cref="PdfExport"/>).</summary>
+    public PdfExportResult ExportPdf(string path) => PdfExport.Save(Document, path);
+
     public void SaveProject(string path)
     {
         CommitTextEdit();

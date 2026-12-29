@@ -28,6 +28,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     // Remembered for the session so repeated exports / batch resizes start from the last choice.
     private int _jpegQuality = ImageCodec.DefaultJpegQuality;
+    private NewDocumentChoice? _lastNewDocument;
     private string? _lastExportFolder;
     private ExportFormat _lastExportFormat = ExportFormat.Png;
     private BatchResizeOptions? _lastResizeAllOptions;
@@ -208,6 +209,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private void SyncTextOptions()
     {
         TextOptions.IsEditing = ActiveWorkspace?.IsEditingText == true;
+        if (ActiveWorkspace is { } ws && TextOptions.SetDpi(ws.Document.Dpi))
+            OnPropertyChanged(nameof(TextStyle));
         if (StyledTextLayer?.Text is not { } text) return;
         TextOptions.Load(text.Content.Style);
         OnPropertyChanged(nameof(TextStyle));
@@ -490,7 +493,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        SizeText = $"{ws.Document.Width} × {ws.Document.Height} · {FormatColorMode(ws.Document.ColorSettings)}";
+        var doc = ws.Document;
+        string paper = doc.Dpi == PrintSize.DefaultDpi
+            ? ""
+            : $" · {PrintSize.Describe(doc.Width, doc.Height, doc.Dpi)} at {doc.Dpi:0.##} dpi";
+        SizeText = $"{doc.Width} × {doc.Height}{paper} · {FormatColorMode(doc.ColorSettings)}";
         ZoomText = $"{ws.Zoom * 100:0.#}%";
         if (cursorX is int cx && cursorY is int cy)
             CursorText = $"{cx}, {cy}";
@@ -593,10 +600,31 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void NewDocument()
+    private async Task NewDocumentAsync()
     {
-        _manager.NewDocument($"Untitled {_manager.Workspaces.Count + 1}", 800, 600);
+        if (_window is null) return;
+        var vm = new NewDocumentViewModel(_lastNewDocument);
+        if (await new Views.NewDocumentWindow(vm).ShowDialog<bool?>(_window) != true) return;
+        _lastNewDocument = vm.Choice;
+        AppLog.Info($"New document {vm.ResultWidth}x{vm.ResultHeight} at {vm.ResultDpi} dpi");
+        try
+        {
+            var ws = _manager.NewDocument(NextDocumentName, vm.ResultWidth, vm.ResultHeight, !vm.IsWhite, vm.ResultDpi);
+            FitRequested?.Invoke();
+            if (ws.Zoom > 1)
+                Zoom100Requested?.Invoke(); // a small image is not enlarged
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("New document failed", ex);
+            StatusText = ex is OutOfMemoryException ? "Not enough memory for an image of this size" : "New document failed — see log";
+        }
     }
+
+    /// <summary>The blank image the app starts with.</summary>
+    public void NewStartDocument() => _manager.NewDocument(NextDocumentName, 800, 600);
+
+    private string NextDocumentName => $"Untitled {_manager.Workspaces.Count + 1}";
 
     /// <summary>
     /// Right-click layer → new document cropped to that layer's opaque content.
@@ -613,6 +641,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
         string name = item.Name;
+        var source = ActiveWorkspace;
         var ws = _manager.NewDocumentFromLayerContent(layer, name);
         if (ws is null)
         {
@@ -621,6 +650,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (source is not null) ws.Document.Dpi = source.Document.Dpi;
         AppLog.Info($"CreateImageFromLayer: '{name}' → {ws.Document.Width}x{ws.Document.Height}");
         FitRequested?.Invoke();
     }
@@ -757,6 +787,42 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         catch (Exception ex)
         {
             AppLog.Error("Export JPG failed", ex);
+            StatusText = "Export failed — see log";
+        }
+    }
+
+    /// <summary>One page at the document's print size; text layers stay real text.</summary>
+    [RelayCommand]
+    private async Task ExportPdfAsync()
+    {
+        var ws = ActiveWorkspace;
+        if (ws is null || _window is null) return;
+
+        try
+        {
+            var path = await PickSavePathAsync("Export PDF", ws.Document.Name + ".pdf",
+                new FilePickerFileType("PDF") { Patterns = ["*.pdf"] });
+            if (path is null) return;
+
+            ws.CommitTextEdit();
+            AppLog.Info($"Export PDF begin path={path} doc={ws.Document.Width}x{ws.Document.Height} at {ws.Document.Dpi} dpi");
+            StatusText = "Exporting PDF…";
+
+            var result = await Task.Run(() => ws.ExportPdf(path));
+
+            AppLog.Info($"Export PDF done: {path} live texts={result.LiveTexts} image texts={result.ImageTexts}");
+            UpdateStatus();
+            StatusText = $"Exported PDF, page {PrintSize.Describe(ws.Document.Width, ws.Document.Height, ws.Document.Dpi)}" +
+                         (ws.Document.Dpi == PrintSize.DefaultDpi ? " — Image → Image Size → Resolution sets another page size" : "");
+        }
+        catch (IOException ex)
+        {
+            AppLog.Error("Export PDF failed", ex);
+            StatusText = "Cannot write the PDF — close it if it is open in another program, then export again.";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Export PDF failed", ex);
             StatusText = "Export failed — see log";
         }
     }
@@ -976,7 +1042,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ws.IsEditingSelection) ws.CancelSelectionEdit();
         ws.CommitTextEdit();
 
-        var vm = new ResizeDocumentViewModel(mode, ws.Document.Width, ws.Document.Height);
+        var vm = new ResizeDocumentViewModel(mode, ws.Document.Width, ws.Document.Height, ws.Document.Dpi);
         var dlg = new Views.ResizeDocumentWindow(vm);
         var ok = await dlg.ShowDialog<bool?>(_window);
         if (ok != true) return;
@@ -985,6 +1051,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             int oldWidth = ws.Document.Width;
             int oldHeight = ws.Document.Height;
+            if (vm.ResultWidth == oldWidth && vm.ResultHeight == oldHeight)
+            {
+                if (vm.ResultDpi != ws.Document.Dpi)
+                    ws.History.Execute(new ResolutionCommand(ws.Document, vm.ResultDpi, ws.NotifyChanged));
+                UpdateStatus();
+                return;
+            }
             AppLog.Info($"{mode}: {ws.Document.Width}x{ws.Document.Height} → {vm.ResultWidth}x{vm.ResultHeight}" +
                         (mode == ResizeDialogMode.CanvasSize ? $" anchor={vm.Anchor}" : ""));
             StatusText = mode == ResizeDialogMode.ImageSize ? "Resizing image…" : "Resizing canvas…";
@@ -992,9 +1065,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             // Heavy pixel work off the UI thread so the window does not appear frozen.
             var cmd = await Task.Run(() => mode == ResizeDialogMode.CanvasSize
                 ? DocumentResizeCommand.CanvasSize(
-                    ws.Document, vm.ResultWidth, vm.ResultHeight, vm.Anchor, ws.NotifyChanged)
+                    ws.Document, vm.ResultWidth, vm.ResultHeight, vm.Anchor, ws.NotifyChanged, vm.ResultDpi)
                 : DocumentResizeCommand.ImageSize(
-                    ws.Document, vm.ResultWidth, vm.ResultHeight, ws.NotifyChanged));
+                    ws.Document, vm.ResultWidth, vm.ResultHeight, ws.NotifyChanged, vm.ResultDpi));
 
             // Factory already applied the mutation; record for undo without re-executing.
             RecordResize(ws, cmd, oldWidth, oldHeight,

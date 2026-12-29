@@ -1,5 +1,6 @@
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
+using MiniPaint.Core.Document;
 using MiniPaint.Core.Typography;
 
 namespace MiniPaint.App.ViewModels;
@@ -7,6 +8,7 @@ namespace MiniPaint.App.ViewModels;
 /// <summary>
 /// The Text tool's options bar: the style new text gets, and the style of the text layer being
 /// edited or selected. <see cref="StyleEdited"/> fires when the user changes something here.
+/// Sizes show in points at the document's resolution; styles hold pixels.
 /// </summary>
 public partial class TextOptionsViewModel : ViewModelBase
 {
@@ -21,6 +23,9 @@ public partial class TextOptionsViewModel : ViewModelBase
     public event Action<TextStyle>? StyleEdited;
 
     public TextStyle Style { get; private set; }
+
+    /// <summary>Resolution of the document (see <see cref="SetDpi"/>).</summary>
+    public double Dpi { get; private set; } = PrintSize.DefaultDpi;
 
     public IReadOnlyList<string> Families => FontCatalog.Families;
 
@@ -39,6 +44,18 @@ public partial class TextOptionsViewModel : ViewModelBase
         ArgumentNullException.ThrowIfNull(style);
         if (Style == style) return;
         Show(style);
+    }
+
+    /// <summary>
+    /// The document has another resolution: the next text keeps its size in points. False when nothing changed.
+    /// </summary>
+    public bool SetDpi(double dpi)
+    {
+        if (dpi == Dpi) return false;
+        float ratio = (float)(dpi / Dpi);
+        Dpi = dpi;
+        Show((Style with { Size = Style.Size * ratio, LetterSpacing = Style.LetterSpacing * ratio }).Sanitized());
+        return true;
     }
 
     /// <summary>Change the style as the user does from the bar.</summary>
@@ -100,8 +117,8 @@ public partial class TextOptionsViewModel : ViewModelBase
 
     public decimal? Size
     {
-        get => (decimal)Style.Size;
-        set { if (value is { } v) Edit(Style with { Size = (float)v }); }
+        get => ToPoints(Style.Size);
+        set { if (value is { } v && v != Size) EditLength(Style with { Size = ToPixels(v) }); }
     }
 
     public decimal? LineSpacing
@@ -112,9 +129,18 @@ public partial class TextOptionsViewModel : ViewModelBase
 
     public decimal? LetterSpacing
     {
-        get => (decimal)Style.LetterSpacing;
-        set { if (value is { } v) Edit(Style with { LetterSpacing = (float)v }); }
+        get => ToPoints(Style.LetterSpacing);
+        set { if (value is { } v && v != LetterSpacing) EditLength(Style with { LetterSpacing = ToPixels(v) }); }
     }
+
+    private void EditLength(TextStyle style)
+    {
+        Edit(style);
+        OnPropertyChanged(string.Empty); // shows the value kept when the one typed was out of range
+    }
+
+    private decimal ToPoints(float pixels) => Math.Round((decimal)(pixels * PrintSize.PointsPerInch / Dpi), 2);
+    private float ToPixels(decimal points) => (float)((double)points * Dpi / PrintSize.PointsPerInch);
 
     public Color Color
     {

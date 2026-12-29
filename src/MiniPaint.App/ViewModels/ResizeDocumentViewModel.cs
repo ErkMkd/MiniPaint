@@ -32,11 +32,17 @@ public partial class ResizeDocumentViewModel : ViewModelBase
 
     [ObservableProperty] public partial decimal WidthValue { get; set; }
     [ObservableProperty] public partial decimal HeightValue { get; set; }
+    [ObservableProperty] public partial decimal? Dpi { get; set; }
     [ObservableProperty] public partial bool ConstrainProportions { get; set; } = true;
     [ObservableProperty] public partial CanvasAnchor Anchor { get; set; } = CanvasAnchor.Center;
 
     public int ResultWidth { get; private set; }
     public int ResultHeight { get; private set; }
+    public double ResultDpi => PrintSize.SanitizeDpi(Dpi is { } dpi ? (double)dpi : _originalDpi);
+
+    /// <summary>Size of the printed or PDF page.</summary>
+    public string PrintSizeText =>
+        $"{PrintSize.Describe((int)Math.Round(WidthValue), (int)Math.Round(HeightValue), ResultDpi)} on paper and in PDF";
 
     public string AnchorLabel => Anchor switch
     {
@@ -65,17 +71,24 @@ public partial class ResizeDocumentViewModel : ViewModelBase
     public IBrush AnchorSouthBrush => BrushFor(CanvasAnchor.South);
     public IBrush AnchorSouthEastBrush => BrushFor(CanvasAnchor.SouthEast);
 
-    public ResizeDocumentViewModel(ResizeDialogMode mode, int width, int height)
+    private readonly double _originalDpi;
+
+    public ResizeDocumentViewModel(ResizeDialogMode mode, int width, int height, double dpi)
     {
         Mode = mode;
+        _originalDpi = dpi;
+        Dpi = (decimal)dpi;
         _originalWidth = Math.Max(1, width);
         _originalHeight = Math.Max(1, height);
         WidthValue = _originalWidth;
         HeightValue = _originalHeight;
     }
 
+    partial void OnDpiChanged(decimal? value) => OnPropertyChanged(nameof(PrintSizeText));
+
     partial void OnWidthValueChanged(decimal value)
     {
+        OnPropertyChanged(nameof(PrintSizeText));
         if (_syncing || !ConstrainProportions || Mode != ResizeDialogMode.ImageSize) return;
         _syncing = true;
         HeightValue = Math.Max(1, Math.Round(value * _originalHeight / _originalWidth));
@@ -84,6 +97,7 @@ public partial class ResizeDocumentViewModel : ViewModelBase
 
     partial void OnHeightValueChanged(decimal value)
     {
+        OnPropertyChanged(nameof(PrintSizeText));
         if (_syncing || !ConstrainProportions || Mode != ResizeDialogMode.ImageSize) return;
         _syncing = true;
         WidthValue = Math.Max(1, Math.Round(value * _originalWidth / _originalHeight));

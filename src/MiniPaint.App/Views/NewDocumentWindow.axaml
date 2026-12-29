@@ -1,0 +1,49 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:MiniPaint.App.ViewModels"
+        x:Class="MiniPaint.App.Views.NewDocumentWindow"
+        x:DataType="vm:NewDocumentViewModel"
+        Width="440" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="#2D2D30"
+        Foreground="#DDDDDD"
+        Title="New">
+
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+      <Button Content="OK" Width="88" IsDefault="True" IsEnabled="{Binding CanCreate}" Click="OnOkClick" />
+      <Button Content="Cancel" Width="88" IsCancel="True" Click="OnCancelClick" />
+    </StackPanel>
+
+    <Grid ColumnDefinitions="Auto,*,90" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="10">
+      <TextBlock Text="Preset" VerticalAlignment="Center" />
+      <ComboBox x:Name="PresetBox" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" MaxDropDownHeight="420"
+                ItemsSource="{Binding Presets}" SelectedItem="{Binding SelectedPreset}" />
+
+      <TextBlock Grid.Row="1" Text="Width" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0.01" Maximum="16384" Increment="1" FormatString="0.##"
+                     Value="{Binding WidthValue}" />
+      <ComboBox Grid.Row="1" Grid.Column="2" HorizontalAlignment="Stretch"
+                ItemsSource="{Binding Units}" SelectedItem="{Binding SelectedUnit}" />
+
+      <TextBlock Grid.Row="2" Text="Height" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="0.01" Maximum="16384" Increment="1" FormatString="0.##"
+                     Value="{Binding HeightValue}" />
+
+      <TextBlock Grid.Row="3" Text="Resolution" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="3" Grid.Column="1" Minimum="10" Maximum="2400" Increment="1" FormatString="0.##"
+                     Value="{Binding Dpi}"
+                     ToolTip.Tip="Pixels per inch on paper: 300 for print and PDF, 72 when only the pixels matter" />
+      <TextBlock Grid.Row="3" Grid.Column="2" Text="dpi" Foreground="#888" VerticalAlignment="Center" />
+
+      <TextBlock Grid.Row="4" Text="Background" VerticalAlignment="Center" />
+      <StackPanel Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="16">
+        <RadioButton Content="White" IsChecked="{Binding IsWhite}" />
+        <RadioButton Content="Transparent" IsChecked="{Binding IsTransparent}" />
+      </StackPanel>
+
+      <TextBlock Grid.Row="5" Grid.ColumnSpan="3" Text="{Binding ResultText}" Foreground="#888" FontSize="11" Margin="0,4,0,0" />
+    </Grid>
+  </DockPanel>
+</Window>

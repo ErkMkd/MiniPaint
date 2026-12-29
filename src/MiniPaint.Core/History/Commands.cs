@@ -640,10 +640,12 @@ public sealed class DocumentResizeCommand : IEditCommand, IDisposable
         int newWidth,
         int newHeight,
         CanvasAnchor anchor,
-        Action? onChanged = null)
+        Action? onChanged = null,
+        double? newDpi = null)
     {
         var before = DocumentSnapshot.Capture(document);
         DocumentResize.ResizeCanvas(document, newWidth, newHeight, anchor);
+        document.Dpi = newDpi ?? document.Dpi;
         var after = DocumentSnapshot.Capture(document);
         return new DocumentResizeCommand("Canvas Size", document, before, after, onChanged);
     }
@@ -652,10 +654,12 @@ public sealed class DocumentResizeCommand : IEditCommand, IDisposable
         PaintDocument document,
         int newWidth,
         int newHeight,
-        Action? onChanged = null)
+        Action? onChanged = null,
+        double? newDpi = null)
     {
         var before = DocumentSnapshot.Capture(document);
         DocumentResize.ResizeImage(document, newWidth, newHeight);
+        document.Dpi = newDpi ?? document.Dpi;
         var after = DocumentSnapshot.Capture(document);
         return new DocumentResizeCommand("Image Size", document, before, after, onChanged);
     }
@@ -680,17 +684,36 @@ public sealed class DocumentResizeCommand : IEditCommand, IDisposable
     }
 }
 
+/// <summary>Another print resolution for the same pixels.</summary>
+public sealed class ResolutionCommand(PaintDocument document, double dpi, Action? onChanged = null) : IEditCommand
+{
+    private readonly double _before = document.Dpi;
+
+    public string Name => "Resolution";
+
+    public void Execute() => Apply(dpi);
+    public void Undo() => Apply(_before);
+
+    private void Apply(double value)
+    {
+        document.Dpi = value;
+        onChanged?.Invoke();
+    }
+}
+
 internal sealed class DocumentSnapshot : IDisposable
 {
     public int Width { get; }
     public int Height { get; }
+    private readonly double _dpi;
     private readonly LayerSnap[] _layers;
     private bool _disposed;
 
-    private DocumentSnapshot(int width, int height, LayerSnap[] layers)
+    private DocumentSnapshot(int width, int height, double dpi, LayerSnap[] layers)
     {
         Width = width;
         Height = height;
+        _dpi = dpi;
         _layers = layers;
     }
 
@@ -709,12 +732,13 @@ internal sealed class DocumentSnapshot : IDisposable
                 layer.Text);
         }
 
-        return new DocumentSnapshot(document.Width, document.Height, layers);
+        return new DocumentSnapshot(document.Width, document.Height, document.Dpi, layers);
     }
 
     public void RestoreInto(PaintDocument document)
     {
         document.SetSize(Width, Height);
+        document.Dpi = _dpi;
         foreach (var snap in _layers)
         {
             Layer? layer = null;

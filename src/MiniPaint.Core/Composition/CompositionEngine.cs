@@ -40,6 +40,15 @@ public static class CompositionEngine
         return result;
     }
 
+    /// <summary>Some entries of the stack drawn on their own, in order, on a transparent document-sized image.</summary>
+    internal static PixelBuffer CompositeNodes(PaintDocument document, IEnumerable<LayerNode> nodes)
+    {
+        var result = new PixelBuffer(document.Width, document.Height);
+        foreach (var node in nodes)
+            DrawNode(node, result, stopAt: null);
+        return result;
+    }
+
     private static void Compose(PaintDocument document, PixelBuffer destination, LayerNode? stopAt)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -102,7 +111,7 @@ public static class CompositionEngine
     /// A group without filters, at full opacity in Normal mode and holding only Normal content
     /// looks the same drawn straight onto what is below ("over" is associative): no extra buffer.
     /// </summary>
-    private static bool CanDrawInPlace(LayerGroup group) =>
+    internal static bool CanDrawInPlace(LayerGroup group) =>
         !LayerFilter.AnyActive(group.Filters) &&
         group.Opacity >= 1f &&
         group.BlendMode == BlendMode.Normal &&

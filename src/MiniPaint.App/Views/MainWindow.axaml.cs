@@ -67,7 +67,7 @@ public partial class MainWindow : Window
 
         // Start with a blank document so the app is immediately usable.
         if (Vm.Tabs.Count == 0)
-            Vm.NewDocumentCommand.Execute(null);
+            Vm.NewStartDocument();
 
         try
         {

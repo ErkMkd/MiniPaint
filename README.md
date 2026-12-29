@@ -70,7 +70,9 @@ In the app: **Help → Open Log Folder**.
 
 ## Features
 
-- **Documents** — multi-tab workspace; open PNG/JPEG/IFF-ILBM; native `.minipaint` ZIP projects (layers, groups, editable text, layer masks and filters preserved); New / Save / Close; drag-and-drop files onto the window to open
+- **Documents** — multi-tab workspace; open PNG/JPEG/IFF-ILBM; native `.minipaint` ZIP projects (layers, groups, editable text, layer masks, filters and resolution preserved); New / Save / Close; drag-and-drop files onto the window to open
+- **Page sizes** — New offers A3 / A4 / A5 / US Letter pages (300 dpi, white) and screen sizes, or any size in px, mm, cm or inches; Image Size also sets the resolution, which gives the size on paper without touching the pixels
+- **Export PDF** — one page at the document's print size; text layers stay real text (sharp, selectable, searchable) with only the glyphs used embedded; the rest is lossless images. Software that extracts the text reads it in layer order, bottom to top. A text that needs its pixels (filter, mask, blend mode, palette mode) is exported as an image but can still be searched
 - **Export** — merged PNG or JPG (quality 1–100; transparency flattened onto white); IFF-ILBM when the document is in an indexed-family mode (Indexed / ECS / AGA)
 - **Export All Images** — every open tab into one folder as PNG or JPG (one JPG quality for all); file names from tab names, numbered instead of overwriting unless asked
 - **Layers** — add / delete / duplicate / rename, reorder, visibility, opacity, Photoshop-style blend modes, Move tool; context menu **New Image from Layer Content** (trim to visible bounds)

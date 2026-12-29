@@ -134,7 +134,7 @@ public static class ImageCodec
     /// Write via a sibling temp file then replace, with short retries — avoids hanging/failing
     /// when the destination is briefly locked (Explorer, antivirus, Avalonia save picker).
     /// </summary>
-    private static void SaveViaTempFile(string path, Action<Stream> write)
+    internal static void SaveViaTempFile(string path, Action<Stream> write)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var dir = Path.GetDirectoryName(path);
@@ -156,7 +156,7 @@ public static class ImageCodec
     }
 
     /// <summary>Straight-alpha RGBA over opaque white; output alpha is 255.</summary>
-    private static void FlattenOntoWhite(ReadOnlySpan<byte> src, Span<byte> dst)
+    internal static void FlattenOntoWhite(ReadOnlySpan<byte> src, Span<byte> dst)
     {
         for (int i = 0; i < src.Length; i += 4)
         {

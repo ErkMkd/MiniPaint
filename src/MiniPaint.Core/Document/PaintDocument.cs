@@ -21,6 +21,16 @@ public sealed class PaintDocument : IDisposable
     public string? ProjectPath { get; set; }
     public bool IsDirty { get; set; }
 
+    /// <summary>
+    /// Pixels per inch on paper: gives the size of a printed or PDF page and of a point in text sizes.
+    /// It does not change the pixels.
+    /// </summary>
+    public double Dpi
+    {
+        get;
+        set => field = PrintSize.SanitizeDpi(value);
+    } = PrintSize.DefaultDpi;
+
     /// <summary>The active entry of the layer stack: a layer or a group.</summary>
     public Guid? ActiveLayerId { get; set; }
 
@@ -64,9 +74,10 @@ public sealed class PaintDocument : IDisposable
         return doc;
     }
 
-    public static PaintDocument CreateBlank(string name, int width, int height, bool transparent = true)
+    public static PaintDocument CreateBlank(
+        string name, int width, int height, bool transparent = true, double dpi = PrintSize.DefaultDpi)
     {
-        var doc = new PaintDocument(name, width, height);
+        var doc = new PaintDocument(name, width, height) { Dpi = dpi };
         var layer = new Layer("Background", width, height);
         if (!transparent)
             layer.Pixels.Clear(255, 255, 255, 255);

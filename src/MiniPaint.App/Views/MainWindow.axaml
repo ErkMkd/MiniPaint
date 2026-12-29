@@ -24,12 +24,14 @@
     <!-- Menu -->
     <Menu DockPanel.Dock="Top" Background="#2D2D30" Foreground="#DDD">
       <MenuItem Header="_File">
-        <MenuItem Header="_New" Command="{Binding NewDocumentCommand}" InputGesture="Ctrl+N" />
+        <MenuItem Header="_New..." Command="{Binding NewDocumentCommand}" InputGesture="Ctrl+N" />
         <MenuItem Header="_Open..." Command="{Binding OpenCommand}" InputGesture="Ctrl+O" />
         <Separator />
         <MenuItem Header="_Save Project..." Command="{Binding SaveProjectCommand}" InputGesture="Ctrl+S" />
         <MenuItem Header="_Export PNG..." Command="{Binding ExportPngCommand}" InputGesture="Ctrl+Shift+E" />
         <MenuItem Header="Export _JPG..." Command="{Binding ExportJpgCommand}" />
+        <MenuItem Header="Export P_DF..." Command="{Binding ExportPdfCommand}"
+                  ToolTip.Tip="One page at the size of the document; the text stays text: sharp, searchable, readable by software" />
         <MenuItem Header="Export IFF-_ILBM..." Command="{Binding ExportIlbmCommand}" />
         <MenuItem Header="Export _All Images..." Command="{Binding ExportAllCommand}" />
         <Separator />

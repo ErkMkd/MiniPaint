@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using HarfBuzzSharp;
 using SkiaSharp;
@@ -12,6 +13,8 @@ internal readonly record struct ShapedGlyph(ushort Glyph, int Cluster, int Kerni
 
 /// <summary>
 /// Turns characters into glyphs with HarfBuzz: kerning, ligatures, accents. Font units; left to right.
+/// Latin letters keep one glyph each: in a PDF, simple readers find neither "finance" when its "fi" is one
+/// glyph, nor "É" when it is an E and an accent. Only longer ligatures stay, as in fonts of icons typed by name.
 /// </summary>
 internal static class TextShaper
 {
@@ -22,14 +25,49 @@ internal static class TextShaper
     private static readonly Dictionary<SKTypeface, LinkedListNode<Entry>> Cache = new();
     private static readonly LinkedList<Entry> Recent = new();
 
-    // Spaced-out letters must stay separate letters.
-    private static readonly Feature[] NoLigatures = [Off("liga"), Off("clig")];
+    private const int LongestLetterLigature = 3; // ffi
 
     private sealed record Entry(SKTypeface Typeface, Face Face, Font Font);
 
+    /// <param name="ligatures">False for spaced-out letters: they must stay separate.</param>
     public static ShapedGlyph[] Shape(SKTypeface typeface, ReadOnlySpan<char> text, bool ligatures)
     {
         if (text.IsEmpty) return [];
+        bool latin = !text.ContainsAnyExcept(PlainLatin);
+        List<Feature> features = latin ? [Off("ccmp")] : [];
+        if (!ligatures)
+            features.AddRange([Off("liga"), Off("clig")]);
+        var glyphs = Shape(typeface, text, features);
+        if (!ligatures) return glyphs;
+
+        int before = features.Count;
+        SeparateLetters(glyphs, text, features);
+        return features.Count > before ? Shape(typeface, text, features) : glyphs;
+    }
+
+    /// <summary>Text with nothing to combine: letters with their accents, digits, punctuation.</summary>
+    private static readonly SearchValues<char> PlainLatin = SearchValues.Create(
+        [.. Enumerable.Range(0, 0x250).Concat(Enumerable.Range(0x2010, 0x18)).Concat(Enumerable.Range(0x2030, 0x10))
+            .Concat(Enumerable.Range(0x20A0, 0x20)).Append(0x2122).Select(c => (char)c)]);
+
+    /// <summary>Turns ligatures off where they join a few letters, and only there.</summary>
+    private static void SeparateLetters(ShapedGlyph[] glyphs, ReadOnlySpan<char> text, List<Feature> features)
+    {
+        for (int i = 0; i < glyphs.Length; i++)
+        {
+            int start = glyphs[i].Cluster;
+            int length = (i + 1 < glyphs.Length ? glyphs[i + 1].Cluster : text.Length) - start;
+            if (length is < 2 or > LongestLetterLigature) continue;
+            bool letters = true;
+            foreach (char c in text.Slice(start, length))
+                letters &= c < 0x250 && char.IsLetter(c);
+            if (letters)
+                features.AddRange([Off("liga", start, start + length), Off("clig", start, start + length)]);
+        }
+    }
+
+    private static ShapedGlyph[] Shape(SKTypeface typeface, ReadOnlySpan<char> text, List<Feature> features)
+    {
         lock (Gate)
         {
             var font = FontFor(typeface);
@@ -37,7 +75,7 @@ internal static class TextShaper
             buffer.AddUtf16(text);
             buffer.GuessSegmentProperties();
             buffer.Direction = Direction.LeftToRight;
-            font.Shape(buffer, ligatures ? [] : NoLigatures);
+            font.Shape(buffer, [.. features]);
 
             var infos = buffer.GetGlyphInfoSpan();
             var positions = buffer.GetGlyphPositionSpan();
@@ -94,4 +132,5 @@ internal static class TextShaper
     }
 
     private static Feature Off(string tag) => new(Tag.Parse(tag), 0);
+    private static Feature Off(string tag, int start, int end) => new(Tag.Parse(tag), 0, (uint)start, (uint)end);
 }

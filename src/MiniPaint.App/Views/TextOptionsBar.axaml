@@ -58,8 +58,9 @@
 
     <StackPanel Orientation="Horizontal" Spacing="6">
       <TextBlock Classes="label" Text="Size" />
-      <NumericUpDown Width="112" Minimum="1" Maximum="2000" Increment="1" FormatString="0.##"
-                     Value="{Binding Size}" ToolTip.Tip="Font size in pixels" />
+      <NumericUpDown Width="126" Minimum="1" Maximum="2000" Increment="1" FormatString="0.##"
+                     Value="{Binding Size}" ToolTip.Tip="Font size in points, at the document's resolution (1 point = 1 pixel at 72 dpi)" />
+      <TextBlock Classes="label" Text="pt" />
     </StackPanel>
 
     <!-- Saturation × brightness square: with the default hue square, picking a hue from black stays black. -->
@@ -90,7 +91,7 @@
       <TextBlock Classes="label" Text="Letters" />
       <NumericUpDown Width="112" Minimum="-500" Maximum="500" Increment="0.5" FormatString="0.##"
                      Value="{Binding LetterSpacing}"
-                     ToolTip.Tip="Extra space between letters, in pixels" />
+                     ToolTip.Tip="Extra space between letters, in points" />
     </StackPanel>
 
     <CheckBox Content="Anti-alias" IsChecked="{Binding AntiAlias}" VerticalAlignment="Center" Focusable="False"
