@@ -3,6 +3,7 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 using SkiaSharp;
 
@@ -14,7 +15,8 @@ public readonly record struct PdfExportResult(int LiveTexts, int ImageTexts);
 
 /// <summary>
 /// One-page PDF of a document, at its print size. Text layers stay text (embedded fonts, searchable and
-/// readable by software); the rest is written as images between them, so the page looks like the canvas.
+/// readable by software) and shapes stay shapes (sharp at any zoom); the rest is written as images between
+/// them, so the page looks like the canvas.
 /// </summary>
 public static class PdfExport
 {
@@ -39,8 +41,8 @@ public static class PdfExport
         var entries = new List<LayerNode>();
         CollectEntries(document.Root, entries);
         int flattened = FlattenedCount(document, entries);
-        bool Live(int index) => index >= flattened && IsLiveText(entries[index]);
-        var liveTexts = Enumerable.Range(0, entries.Count).Where(Live).Select(i => (Layer)entries[i]).ToHashSet();
+        bool Live(int index) => index >= flattened && IsLive(entries[index]);
+        var liveTexts = Enumerable.Range(0, entries.Count).Where(Live).Select(i => (Layer)entries[i]).Where(l => l.IsText).ToHashSet();
         var imageTexts = entries.SelectMany(ShownLayers).Where(l => HasText(l) && !liveTexts.Contains(l)).ToList();
         var layouts = liveTexts.Concat(imageTexts).ToDictionary(l => l, l => TextLayout.Create(l.Text!.Content));
         var fonts = SubsetFonts(layouts.Values);
@@ -78,7 +80,10 @@ public static class PdfExport
                     if (Live(i))
                     {
                         var layer = (Layer)entries[i];
-                        DrawText(canvas, layer, layouts[layer], fonts, layer.Opacity);
+                        if (PlacedShape.Of(layer)?.OnPixels() is { } shape)
+                            DrawAt(canvas, shape.X, shape.Y, shape.Matrix, layer.Opacity, shape.Content.Draw);
+                        else
+                            DrawText(canvas, layer, layouts[layer], fonts, layer.Opacity);
                         i++;
                     }
                     else
@@ -129,10 +134,12 @@ public static class PdfExport
             ? entries.Count
             : entries.FindLastIndex(e => e.BlendMode != BlendMode.Normal) + 1;
 
-    /// <summary>Text that looks the same drawn from its font: nothing changes its pixels, and the font is here.</summary>
-    private static bool IsLiveText(LayerNode node) =>
-        node is Layer { Mask: null } layer && HasText(layer) && !LayerFilter.AnyActive(layer.Filters) &&
-        FontCatalog.IsInstalled(layer.Text!.Content.Style.FontFamily);
+    /// <summary>
+    /// A shape, or a text whose font is here, that looks the same drawn as such: nothing changes its pixels.
+    /// </summary>
+    private static bool IsLive(LayerNode node) =>
+        node is Layer { Mask: null } layer && !LayerFilter.AnyActive(layer.Filters) &&
+        (layer.IsShape || HasText(layer) && FontCatalog.IsInstalled(layer.Text!.Content.Style.FontFamily));
 
     private static bool HasText(Layer layer) => !string.IsNullOrWhiteSpace(layer.Text?.Content.Text);
 
@@ -160,18 +167,25 @@ public static class PdfExport
         SKCanvas canvas, Layer layer, TextLayout layout, IReadOnlyDictionary<SKTypeface, SKTypeface> fonts, float opacity)
     {
         var text = layer.Text!;
+        DrawAt(canvas, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix, opacity,
+            c => layout.Draw(c, fonts));
+    }
+
+    /// <summary>Run <paramref name="draw"/>, which paints around its anchor, with the anchor at a document point.</summary>
+    private static void DrawAt(
+        SKCanvas canvas, double anchorX, double anchorY, TextMatrix m, float opacity, Action<SKCanvas> draw)
+    {
         int saved = canvas.Save();
         if (opacity < 1)
         {
             using var fade = new SKPaint { Color = SKColors.Black.WithAlpha((byte)Math.Round(opacity * 255)) };
             canvas.SaveLayer(fade);
         }
-        var m = text.Matrix;
         canvas.Concat(new SKMatrix(
-            (float)m.A, (float)m.C, (float)(layer.OffsetX + text.AnchorX),
-            (float)m.B, (float)m.D, (float)(layer.OffsetY + text.AnchorY),
+            (float)m.A, (float)m.C, (float)anchorX,
+            (float)m.B, (float)m.D, (float)anchorY,
             0, 0, 1));
-        layout.Draw(canvas, fonts);
+        draw(canvas);
         canvas.RestoreToCount(saved);
     }
 

@@ -4,7 +4,7 @@ using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Selection;
-using MiniPaint.Core.Typography;
+using MiniPaint.Core.Shapes;
 
 namespace MiniPaint.Core.History;
 
@@ -314,22 +314,22 @@ public sealed class TransformLayerCommand : IEditCommand
     private readonly byte[]? _maskBefore;
     private readonly byte[]? _maskAfter;
     private readonly int _beforeOx, _beforeOy, _afterOx, _afterOy;
-    private readonly LayerText? _textBefore;
-    private readonly LayerText? _textAfter;
+    private readonly LayerDrawing? _drawingBefore;
+    private readonly LayerDrawing? _drawingAfter;
     private readonly Action? _onChanged;
 
     public string Name => "Free Transform";
 
-    /// <summary>The masks (null without one) and the text of a text layer are transformed with the pixels.</summary>
+    /// <summary>The masks (null without one) and the text or shape are transformed with the pixels.</summary>
     public TransformLayerCommand(
         Layer layer,
         PixelBuffer before, byte[]? maskBefore, int beforeOx, int beforeOy,
         PixelBuffer after, byte[]? maskAfter, int afterOx, int afterOy,
         Action? onChanged = null,
-        LayerText? textBefore = null, LayerText? textAfter = null)
+        LayerDrawing? drawingBefore = null, LayerDrawing? drawingAfter = null)
     {
-        _textBefore = textBefore;
-        _textAfter = textAfter;
+        _drawingBefore = drawingBefore;
+        _drawingAfter = drawingAfter;
         _layer = layer;
         _before = before;
         _after = after;
@@ -347,7 +347,7 @@ public sealed class TransformLayerCommand : IEditCommand
         _layer.ReplacePixels(_after.Clone(), (byte[]?)_maskAfter?.Clone());
         _layer.OffsetX = _afterOx;
         _layer.OffsetY = _afterOy;
-        _layer.RestoreText(_textAfter);
+        _layer.RestoreDrawing(_drawingAfter);
         _onChanged?.Invoke();
     }
 
@@ -356,44 +356,70 @@ public sealed class TransformLayerCommand : IEditCommand
         _layer.ReplacePixels(_before.Clone(), (byte[]?)_maskBefore?.Clone());
         _layer.OffsetX = _beforeOx;
         _layer.OffsetY = _beforeOy;
-        _layer.RestoreText(_textBefore);
+        _layer.RestoreDrawing(_drawingBefore);
         _onChanged?.Invoke();
     }
 }
 
-/// <summary>Everything a layer holds itself: name, pixels, mask, place and text (not its opacity, filters…).</summary>
+/// <summary>Everything a layer holds itself: name, pixels, mask, place, text or shape (not its opacity, filters…).</summary>
 public sealed class LayerContent
 {
     private readonly string _name;
-    private readonly PixelBuffer _pixels;
+    /// <summary>Null for a shape: it is drawn again, a page-wide one would weigh a lot in each undo step.</summary>
+    private readonly PixelBuffer? _pixels;
     private readonly byte[]? _mask;
-    private readonly int _offsetX, _offsetY;
-    private readonly LayerText? _text;
+    private readonly int _offsetX, _offsetY, _width, _height;
+    private readonly LayerDrawing? _drawing;
 
     private LayerContent(Layer layer)
     {
         _name = layer.Name;
-        _pixels = layer.Pixels.Clone();
+        _pixels = layer.IsShape ? null : layer.Pixels.Clone();
         _mask = (byte[]?)layer.Mask?.Clone();
         _offsetX = layer.OffsetX;
         _offsetY = layer.OffsetY;
-        _text = layer.Text;
+        _width = layer.Pixels.Width;
+        _height = layer.Pixels.Height;
+        _drawing = layer.Drawing;
     }
 
     public static LayerContent Capture(Layer layer) => new(layer);
+
+    /// <summary>True when the layer still has this text or shape, at the same place.</summary>
+    internal bool Shows(Layer layer) =>
+        _drawing is not null && _drawing == layer.Drawing && _offsetX == layer.OffsetX && _offsetY == layer.OffsetY;
 
     public void RestoreInto(Layer layer)
     {
         ArgumentNullException.ThrowIfNull(layer);
         layer.Name = _name;
-        layer.ReplacePixels(_pixels.Clone(), (byte[]?)_mask?.Clone());
+        if (_pixels is not null)
+        {
+            layer.ReplacePixels(_pixels.Clone(), (byte[]?)_mask?.Clone());
+        }
+        else
+        {
+            var shape = (LayerShape)_drawing!;
+            layer.SetShape(new PlacedShape(shape.Content, _offsetX + shape.AnchorX, _offsetY + shape.AnchorY, shape.Matrix));
+            RefitMaskInto(layer);
+            return;
+        }
         layer.OffsetX = _offsetX;
         layer.OffsetY = _offsetY;
-        layer.RestoreText(_text);
+        layer.RestoreDrawing(_drawing);
     }
+
+    /// <summary>
+    /// Fit the mask from here to what the layer draws now. While a text or shape is being changed, this
+    /// keeps the mask whole: fitted again and again from itself, it would lose what each smaller size cuts.
+    /// </summary>
+    internal void RefitMaskInto(Layer layer) => layer.SetMask(_mask is null
+        ? null
+        : LayerMask.Refit(_mask, _offsetX, _offsetY, _width, _height,
+            layer.OffsetX, layer.OffsetY, layer.Pixels.Width, layer.Pixels.Height));
 }
 
-/// <summary>Edit, restyle or rasterize a text layer (its whole content before and after).</summary>
+/// <summary>Edit, restyle or rasterize a text or shape layer (its whole content before and after).</summary>
 public sealed class LayerContentCommand : IEditCommand
 {
     private readonly LayerContent _before;
@@ -402,6 +428,7 @@ public sealed class LayerContentCommand : IEditCommand
 
     public string Name { get; }
     public Layer Layer { get; }
+    internal LayerContent Before => _before;
 
     public LayerContentCommand(string name, Layer layer, LayerContent before, LayerContent after, Action? onChanged = null)
     {
@@ -729,7 +756,7 @@ internal sealed class DocumentSnapshot : IDisposable
                 (byte[]?)layer.Mask?.Clone(),
                 layer.OffsetX,
                 layer.OffsetY,
-                layer.Text);
+                layer.Drawing);
         }
 
         return new DocumentSnapshot(document.Width, document.Height, document.Dpi, layers);
@@ -748,7 +775,7 @@ internal sealed class DocumentSnapshot : IDisposable
             layer.ReplacePixels(snap.Pixels.Clone(), (byte[]?)snap.Mask?.Clone());
             layer.OffsetX = snap.OffsetX;
             layer.OffsetY = snap.OffsetY;
-            layer.RestoreText(snap.Text);
+            layer.RestoreDrawing(snap.Drawing);
         }
     }
 
@@ -761,13 +788,13 @@ internal sealed class DocumentSnapshot : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private sealed class LayerSnap(Guid id, PixelBuffer pixels, byte[]? mask, int offsetX, int offsetY, LayerText? text)
+    private sealed class LayerSnap(Guid id, PixelBuffer pixels, byte[]? mask, int offsetX, int offsetY, LayerDrawing? drawing)
     {
         public Guid Id { get; } = id;
         public PixelBuffer Pixels { get; } = pixels;
         public byte[]? Mask { get; } = mask;
         public int OffsetX { get; } = offsetX;
         public int OffsetY { get; } = offsetY;
-        public LayerText? Text { get; } = text;
+        public LayerDrawing? Drawing { get; } = drawing;
     }
 }

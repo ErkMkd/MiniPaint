@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
+using MiniPaint.Core.Shapes;
 
 namespace MiniPaint.App.ViewModels;
 
@@ -23,6 +24,8 @@ public partial class LayerItemViewModel : ViewModelBase
     [ObservableProperty] public partial bool HasMask { get; set; }
     [ObservableProperty] public partial bool HasFilters { get; set; }
     [ObservableProperty] public partial bool IsText { get; set; }
+    [ObservableProperty] public partial bool IsLine { get; set; }
+    [ObservableProperty] public partial bool IsRectangle { get; set; }
     [ObservableProperty] public partial bool IsExpanded { get; set; }
 
     public string BlendModeLabel => BlendModeNames.ToLabel(BlendMode);
@@ -53,6 +56,8 @@ public partial class LayerItemViewModel : ViewModelBase
         HasMask = Node is Layer { HasMask: true };
         HasFilters = Node.Filters.Count > 0;
         IsText = Node is Layer { IsText: true };
+        IsLine = Node is Layer { Shape.Content.Kind: ShapeKind.Line };
+        IsRectangle = Node is Layer { Shape.Content.Kind: ShapeKind.Rectangle };
         IsExpanded = Node is LayerGroup { IsExpanded: true };
         OnPropertyChanged(nameof(BlendModeLabel));
     }

@@ -6,6 +6,7 @@ using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Project;
 using MiniPaint.Core.Selection;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Transform;
 using MiniPaint.Core.Typography;
 
@@ -32,6 +33,13 @@ public sealed class DocumentWorkspace : IDisposable
     private LayerContent? _textBefore;
     private bool _dirtyBeforeText;
 
+    /// <summary>
+    /// A shape being drawn or dragged: the pending step that adds it, or (existing layer) its content before.
+    /// </summary>
+    private sealed record ShapeEdit(Layer Layer, InsertNodeCommand? Insert, LayerContent? Before, bool WasDirty);
+
+    private ShapeEdit? _shapeEdit;
+
     /// <summary>Style changes closer together than this are one undo step.</summary>
     private const int StyleStepMilliseconds = 1000;
     private LayerContentCommand? _lastStyleStep;
@@ -52,6 +60,9 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>The text layer being typed in, if any. Any other change to the document ends it first.</summary>
     public TextEditSession? ActiveTextEdit { get; private set; }
     public bool IsEditingText => ActiveTextEdit is not null;
+
+    /// <summary>A shape is being drawn or dragged with the Shape tool.</summary>
+    public bool IsEditingShape => _shapeEdit is not null;
 
     public double Zoom { get; private set; } = 1.0;
     public double PanX { get; set; }
@@ -179,7 +190,7 @@ public sealed class DocumentWorkspace : IDisposable
     public void Cut(ImageClipboard clipboard)
     {
         var layer = Document.ActiveLayer;
-        if (layer is null || layer.IsText || !Selection.HasSelection) return;
+        if (layer is null || layer.IsDrawn || !Selection.HasSelection) return;
 
         var before = layer.Pixels.Clone();
         var pixels = SelectionOps.CutFromActiveLayer(Document, Selection);
@@ -377,7 +388,7 @@ public sealed class DocumentWorkspace : IDisposable
     {
         CommitTextEdit();
         var layer = Document.ActiveLayer;
-        if (layer?.Mask is not { } mask || layer.IsText || IsTransforming) return false;
+        if (layer?.Mask is not { } mask || layer.IsDrawn || IsTransforming) return false;
         var before = layer.Pixels.Clone();
         var after = layer.Pixels.Clone();
         LayerMask.ApplyTo(after, mask);
@@ -437,7 +448,8 @@ public sealed class DocumentWorkspace : IDisposable
         return null;
     }
 
-    private static bool IsShown(LayerNode node)
+    /// <summary>Visible, as are all the groups around it.</summary>
+    public static bool IsShown(LayerNode node)
     {
         for (LayerNode? n = node; n is not null; n = n.Parent)
         {
@@ -460,7 +472,7 @@ public sealed class DocumentWorkspace : IDisposable
             CommitSelectionEdit();
 
         var layer = new Layer("Text", 1, 1);
-        var session = new TextEditSession(layer, new TextContent("", style.Sanitized(), boxWidth), x, y, TextMatrix.Identity, OnTextEdited, OnTextFailed);
+        var session = new TextEditSession(layer, new TextContent("", style.Sanitized(), boxWidth), x, y, TextMatrix.Identity, OnTextEdited, OnDrawingFailed);
         Reveal(Document.ActiveNode);
         _dirtyBeforeText = Document.IsDirty;
         _newTextLayer = InsertAtActive(layer, "Add Text");
@@ -479,7 +491,7 @@ public sealed class DocumentWorkspace : IDisposable
             CommitSelectionEdit();
 
         var session = new TextEditSession(layer, text.Content,
-            layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix, OnTextEdited, OnTextFailed);
+            layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix, OnTextEdited, OnDrawingFailed);
         Reveal(layer.Parent);
         _dirtyBeforeText = Document.IsDirty;
         _textBefore = LayerContent.Capture(layer);
@@ -500,20 +512,22 @@ public sealed class DocumentWorkspace : IDisposable
     }
 
     /// <summary>
-    /// A change of a text could not be drawn (unusable font, not enough memory). The text stays as it
+    /// A change of a text or shape could not be drawn (unusable font, not enough memory). It stays as it
     /// was before that change. Without a handler the exception goes on to the caller.
     /// </summary>
-    public event Action<Exception>? TextFailed;
+    public event Action<Exception>? DrawingFailed;
 
-    private bool OnTextFailed(Exception exception)
+    private bool OnDrawingFailed(Exception exception)
     {
-        if (TextFailed is not { } handler) return false;
+        if (DrawingFailed is not { } handler) return false;
         handler(exception);
         return true;
     }
 
     private void OnTextEdited()
     {
+        if (ActiveTextEdit is { } session)
+            _textBefore?.RefitMaskInto(session.Layer);
         InvalidateComposite();
         Changed?.Invoke();
     }
@@ -521,10 +535,11 @@ public sealed class DocumentWorkspace : IDisposable
     /// <summary>
     /// End the text edit and keep it, as one undo step (none when the text is as before). A new text
     /// left empty is dropped; an existing one that was emptied is deleted (or kept as it was when it is
-    /// the only layer).
+    /// the only layer). A shape being dragged is kept too: call this before any other change.
     /// </summary>
     public void CommitTextEdit()
     {
+        EndShapeEdit();
         if (ActiveTextEdit is not { } session) return;
         if (_newTextLayer is null && !session.IsModified)
         {
@@ -594,8 +609,7 @@ public sealed class DocumentWorkspace : IDisposable
     }
 
     /// <summary>
-    /// Restyle a text layer: through the edit in progress, else as one undo step. Quick successive
-    /// changes (dragging in the color picker) count as one step.
+    /// Restyle a text layer: through the edit in progress, else as one undo step.
     /// </summary>
     public void SetTextStyle(Layer layer, TextStyle style)
     {
@@ -608,8 +622,16 @@ public sealed class DocumentWorkspace : IDisposable
         }
         style = style.Sanitized();
         if (layer.Text is not { } text || text.Content.Style == style || IsTransforming) return;
+        Restyle(layer, "Text Style", () => layer.SetText(
+            text.Content with { Style = style }, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix));
+    }
 
-        const string name = "Text Style";
+    /// <summary>
+    /// Change how a text or shape layer is drawn, as one undo step. Quick successive changes (dragging in
+    /// the color picker) count as one step.
+    /// </summary>
+    private void Restyle(Layer layer, string name, Action draw)
+    {
         long now = Environment.TickCount64;
         var step = History.Latest as LayerContentCommand;
         bool extend = step is not null && ReferenceEquals(step, _lastStyleStep) && ReferenceEquals(step.Layer, layer) &&
@@ -617,9 +639,10 @@ public sealed class DocumentWorkspace : IDisposable
         var before = extend ? null : LayerContent.Capture(layer);
         try
         {
-            layer.SetText(text.Content with { Style = style }, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix);
+            draw();
+            (before ?? step!.Before).RefitMaskInto(layer);
         }
-        catch (Exception ex) when (OnTextFailed(ex))
+        catch (Exception ex) when (OnDrawingFailed(ex))
         {
             return;
         }
@@ -637,15 +660,140 @@ public sealed class DocumentWorkspace : IDisposable
         _lastStyleTime = now;
     }
 
-    /// <summary>Layer → Rasterize Text: the active text layer becomes ordinary pixels.</summary>
-    public bool RasterizeText()
+    // --- Shape layers ---
+
+    /// <summary>The topmost visible shape layer painted at a document point, or within <paramref name="tolerance"/> of it.</summary>
+    public Layer? ShapeLayerAt(double docX, double docY, double tolerance)
+    {
+        for (int i = Document.Layers.Count - 1; i >= 0; i--)
+        {
+            var layer = Document.Layers[i];
+            if (IsShown(layer) && PlacedShape.Of(layer)?.IsHit(docX, docY, tolerance) == true)
+                return layer;
+        }
+        return null;
+    }
+
+    /// <summary>Make a layer the active one, and show it in the layers panel.</summary>
+    public void SelectLayer(Layer layer)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        CommitTextEdit();
+        if (!IsInDocument(layer)) return;
+        Reveal(layer.Parent);
+        Document.ActiveLayerId = layer.Id;
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Start drawing a new shape layer above the active one. It follows <see cref="UpdateShape"/>, and is
+    /// added for good, as one undo step, by <see cref="EndShapeEdit"/>.
+    /// </summary>
+    public void BeginNewShape(PlacedShape shape)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        CommitTextEdit();
+        if (IsTransforming) return;
+        if (IsEditingSelection)
+            CommitSelectionEdit();
+
+        var layer = new Layer(NextShapeName(shape.Content.Kind), 1, 1);
+        layer.SetShape(shape);
+        Reveal(Document.ActiveNode);
+        bool dirty = Document.IsDirty;
+        var insert = InsertAtActive(layer, "Add " + shape.Content.Kind);
+        _shapeEdit = new ShapeEdit(layer, insert, Before: null, dirty);
+        insert.Execute();
+    }
+
+    /// <summary>Start changing (dragging) the shape of a shape layer. False for another layer.</summary>
+    public bool BeginShapeEdit(Layer layer)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        CommitTextEdit();
+        if (!layer.IsShape || IsTransforming || !IsInDocument(layer)) return false;
+        if (IsEditingSelection)
+            CommitSelectionEdit();
+        SelectLayer(layer);
+        _shapeEdit = new ShapeEdit(layer, Insert: null, LayerContent.Capture(layer), Document.IsDirty);
+        return true;
+    }
+
+    /// <summary>The shape under the pointer changed. Ignored once the edit ended (by an undo, for one).</summary>
+    public void UpdateShape(PlacedShape shape)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        if (_shapeEdit is not { } edit || PlacedShape.Of(edit.Layer) == shape) return;
+        edit.Layer.SetShape(shape);
+        edit.Before?.RefitMaskInto(edit.Layer);
+        InvalidateComposite();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Keep the shape as it is now, as one undo step (none when nothing changed or was drawn).</summary>
+    public void EndShapeEdit()
+    {
+        if (_shapeEdit is not { } edit) return;
+        var shape = edit.Layer.Shape!;
+        if (shape.Content.IsEmpty || edit.Before?.Shows(edit.Layer) == true)
+        {
+            CancelShapeEdit();
+            return;
+        }
+        _shapeEdit = null;
+        History.Record((IEditCommand?)edit.Insert ??
+            new LayerContentCommand("Edit Shape", edit.Layer, edit.Before!, LayerContent.Capture(edit.Layer), NotifyChanged));
+    }
+
+    /// <summary>Put everything back as it was before the shape was drawn or dragged.</summary>
+    public void CancelShapeEdit()
+    {
+        if (_shapeEdit is not { } edit) return;
+        _shapeEdit = null;
+        if (edit.Insert is { } insert)
+        {
+            insert.Undo();
+            edit.Layer.Dispose();
+        }
+        else
+        {
+            edit.Before!.RestoreInto(edit.Layer);
+        }
+        InvalidateComposite();
+        Document.IsDirty = edit.WasDirty;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Restyle a shape layer, as one undo step.</summary>
+    public void SetShapeStyle(Layer layer, ShapeStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        ArgumentNullException.ThrowIfNull(style);
+        EndShapeEdit();
+        style = style.Sanitized();
+        if (PlacedShape.Of(layer) is not { } shape || shape.Content.Style == style || IsTransforming) return;
+        Restyle(layer, "Shape Style", () => layer.SetShape(shape with { Content = shape.Content with { Style = style } }));
+    }
+
+    /// <summary>"Line 1", "Rectangle 2": the first number not in use.</summary>
+    private string NextShapeName(ShapeKind kind)
+    {
+        var names = Document.AllNodes.Select(n => n.Name).ToHashSet();
+        for (int i = 1; ; i++)
+        {
+            if (!names.Contains($"{kind} {i}")) return $"{kind} {i}";
+        }
+    }
+
+    /// <summary>Layer → Rasterize Layer: the active text or shape layer becomes ordinary pixels.</summary>
+    public bool RasterizeLayer()
     {
         CommitTextEdit();
         var layer = Document.ActiveLayer;
-        if (layer is null || !layer.IsText || IsTransforming) return false;
+        if (layer is null || !layer.IsDrawn || IsTransforming) return false;
         var before = LayerContent.Capture(layer);
-        layer.RestoreText(null);
-        History.Record(new LayerContentCommand("Rasterize Text", layer, before, LayerContent.Capture(layer), NotifyChanged));
+        layer.RestoreDrawing(null);
+        History.Record(new LayerContentCommand("Rasterize Layer", layer, before, LayerContent.Capture(layer), NotifyChanged));
         return true;
     }
 
@@ -820,8 +968,8 @@ public sealed class DocumentWorkspace : IDisposable
         var layer = Document.ActiveLayer;
         if (layer is null) return false;
 
-        // The pixels of a text layer cannot be lifted out of it: it is transformed whole.
-        if (Selection.HasSelection && !layer.IsText)
+        // The pixels of a text or shape layer cannot be lifted out of it: it is transformed whole.
+        if (Selection.HasSelection && !layer.IsDrawn)
             return BeginSelectionTransform(layer);
 
         ActiveTransform = new FreeTransformSession(layer);
@@ -866,11 +1014,11 @@ public sealed class DocumentWorkspace : IDisposable
         ActiveTransform.Layer.ReplacePixels(pixels, ActiveTransform.BakeMask());
         ActiveTransform.Layer.OffsetX = ox;
         ActiveTransform.Layer.OffsetY = oy;
-        if (ActiveTransform.OriginalText is { } text)
+        if (ActiveTransform.OriginalDrawing is { } drawing)
         {
             var (x, y) = ActiveTransform.MapPoint(
-                ActiveTransform.OriginalOffsetX + text.AnchorX, ActiveTransform.OriginalOffsetY + text.AnchorY);
-            ActiveTransform.Layer.TransformText(text, x, y, ActiveTransform.LinearPart);
+                ActiveTransform.OriginalOffsetX + drawing.AnchorX, ActiveTransform.OriginalOffsetY + drawing.AnchorY);
+            ActiveTransform.Layer.TransformDrawing(drawing, x, y, ActiveTransform.LinearPart);
         }
         if (IsSelectionTransform)
             SyncSelectionToTransformBounds();
@@ -901,7 +1049,7 @@ public sealed class DocumentWorkspace : IDisposable
         session.Layer.ReplacePixels(session.OriginalPixels.Clone(), (byte[]?)session.OriginalMask?.Clone());
         session.Layer.OffsetX = session.OriginalOffsetX;
         session.Layer.OffsetY = session.OriginalOffsetY;
-        session.Layer.RestoreText(session.OriginalText);
+        session.Layer.RestoreDrawing(session.OriginalDrawing);
         ActiveTransform = null;
         session.Dispose();
         InvalidateComposite();
@@ -956,7 +1104,7 @@ public sealed class DocumentWorkspace : IDisposable
         var maskBefore = (byte[]?)session.OriginalMask?.Clone();
         int beforeOx = session.OriginalOffsetX;
         int beforeOy = session.OriginalOffsetY;
-        var textBefore = session.OriginalText;
+        var drawingBefore = session.OriginalDrawing;
         var layerAfter = layer.Pixels.Clone();
         var maskAfter = (byte[]?)layer.Mask?.Clone();
         int afterOx = layer.OffsetX;
@@ -967,7 +1115,7 @@ public sealed class DocumentWorkspace : IDisposable
 
         History.Record(new TransformLayerCommand(
             layer, layerBefore, maskBefore, beforeOx, beforeOy, layerAfter, maskAfter, afterOx, afterOy, NotifyChanged,
-            textBefore, layer.Text));
+            drawingBefore, layer.Drawing));
         Document.IsDirty = true;
         Changed?.Invoke();
     }
@@ -1003,6 +1151,7 @@ public sealed class DocumentWorkspace : IDisposable
     {
         if (_disposed) return;
         ClearTextEdit();
+        _shapeEdit = null;
         if (ActiveTransform is not null)
             CancelTransform();
         if (ActiveSelectionEdit is not null)

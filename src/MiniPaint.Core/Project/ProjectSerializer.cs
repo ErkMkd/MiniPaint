@@ -6,6 +6,7 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Project;
@@ -21,10 +22,10 @@ public static class ProjectSerializer
 
     /// <summary>
     /// Version 2 adds layer masks, version 3 groups and filters (a "nodes" tree instead of the flat
-    /// "layers" list), version 4 text layers. A file is written with the lowest version that holds
-    /// it, so projects that do not use the newer features still open in older MiniPaint builds.
+    /// "layers" list), version 4 text layers, version 5 shape layers. A file is written with the
+    /// lowest version that holds it, so projects that do not use the newer features still open in older MiniPaint builds.
     /// </summary>
-    private const int FormatVersion = 4;
+    private const int FormatVersion = 5;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -53,10 +54,11 @@ public static class ProjectSerializer
             var layers = document.Layers;
             var allNodes = document.AllNodes.ToList();
             bool text = layers.Any(l => l.IsText);
-            bool tree = text || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
+            bool shape = layers.Any(l => l.IsShape);
+            bool tree = text || shape || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
             var manifest = new ProjectManifest
             {
-                Version = text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
+                Version = shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
                 Name = document.Name,
                 Width = document.Width,
                 Height = document.Height,
@@ -269,6 +271,7 @@ public static class ProjectSerializer
                 info.File = LayerFile(i);
                 info.Mask = layer.HasMask ? MaskFile(i) : null;
                 info.Text = layer.Text is { } text ? TextManifest.From(text) : null;
+                info.Shape = layer.Shape is { } shape ? ShapeManifest.From(shape) : null;
             }
             else if (node is LayerGroup child)
             {
@@ -321,7 +324,7 @@ public static class ProjectSerializer
             layer.SetMask(GrayToMask(gray));
         }
         // The saved image is shown as is (the font may be missing here); it is drawn again when edited.
-        layer.RestoreText(info.Text?.ToLayerText());
+        layer.RestoreDrawing((LayerDrawing?)info.Text?.ToLayerText() ?? info.Shape?.ToLayerShape());
         return layer;
     }
 
@@ -411,6 +414,7 @@ public static class ProjectSerializer
         public string? File { get; set; }
         public string? Mask { get; set; }
         public TextManifest? Text { get; set; }
+        public ShapeManifest? Shape { get; set; }
         public bool? Expanded { get; set; }
         public List<NodeManifest>? Children { get; set; }
     }
@@ -441,7 +445,6 @@ public static class ProjectSerializer
         public static TextManifest From(LayerText text)
         {
             var style = text.Content.Style;
-            var m = text.Matrix;
             return new TextManifest
             {
                 Content = text.Content.Text,
@@ -458,7 +461,7 @@ public static class ProjectSerializer
                 BoxWidth = text.Content.BoxWidth,
                 AnchorX = text.AnchorX,
                 AnchorY = text.AnchorY,
-                Matrix = m.IsIdentity ? null : [m.A, m.B, m.C, m.D]
+                Matrix = FromMatrix(text.Matrix)
             };
         }
 
@@ -480,9 +483,74 @@ public static class ProjectSerializer
             };
             return new LayerText(
                 new TextContent(Content, style.Sanitized(), Math.Max(0, BoxWidth)), AnchorX, AnchorY,
-                Matrix is { Length: 4 } m ? new TextMatrix(m[0], m[1], m[2], m[3]) : TextMatrix.Identity);
+                ToMatrix(Matrix));
         }
     }
+
+    /// <summary>The shape of a shape layer (the layer's image is its rendering).</summary>
+    private sealed class ShapeManifest
+    {
+        /// <summary>"Line" or "Rectangle".</summary>
+        public string Kind { get; set; } = "";
+        public double Width { get; set; }
+        public double Height { get; set; }
+        /// <summary>RRGGBBAA; the color is kept when it is not in use.</summary>
+        public string? Fill { get; set; }
+        public bool HasFill { get; set; }
+        public string? Stroke { get; set; }
+        public bool HasStroke { get; set; }
+        public float StrokeWidth { get; set; } = 1;
+        public float CornerRadius { get; set; }
+        public bool AntiAlias { get; set; } = true;
+        /// <summary>Anchor from the top-left pixel of the layer image.</summary>
+        public double AnchorX { get; set; }
+        public double AnchorY { get; set; }
+        /// <summary>Rotation / stretch (A, B, C, D); absent when there is none.</summary>
+        public double[]? Matrix { get; set; }
+
+        public static ShapeManifest From(LayerShape shape)
+        {
+            var style = shape.Content.Style;
+            return new ShapeManifest
+            {
+                Kind = shape.Content.Kind.ToString(),
+                Width = shape.Content.Width,
+                Height = shape.Content.Height,
+                Fill = style.Fill.ToHex(),
+                HasFill = style.HasFill,
+                Stroke = style.Stroke.ToHex(),
+                HasStroke = style.HasStroke,
+                StrokeWidth = style.StrokeWidth,
+                CornerRadius = style.CornerRadius,
+                AntiAlias = style.AntiAlias,
+                AnchorX = shape.AnchorX,
+                AnchorY = shape.AnchorY,
+                Matrix = FromMatrix(shape.Matrix)
+            };
+        }
+
+        /// <summary>Null for a kind this build does not know: the layer then stays as its image.</summary>
+        public LayerShape? ToLayerShape()
+        {
+            if (!Enum.TryParse<ShapeKind>(Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind)) return null;
+            var style = new ShapeStyle
+            {
+                Fill = TextColor.FromHex(Fill),
+                HasFill = HasFill,
+                Stroke = TextColor.FromHex(Stroke),
+                HasStroke = HasStroke,
+                StrokeWidth = StrokeWidth,
+                CornerRadius = CornerRadius,
+                AntiAlias = AntiAlias
+            };
+            return new LayerShape(new ShapeContent(kind, Width, Height, style.Sanitized()), AnchorX, AnchorY, ToMatrix(Matrix));
+        }
+    }
+
+    private static double[]? FromMatrix(TextMatrix m) => m.IsIdentity ? null : [m.A, m.B, m.C, m.D];
+
+    private static TextMatrix ToMatrix(double[]? values) =>
+        values is { Length: 4 } m ? new TextMatrix(m[0], m[1], m[2], m[3]) : TextMatrix.Identity;
 
     private sealed class FilterManifest
     {

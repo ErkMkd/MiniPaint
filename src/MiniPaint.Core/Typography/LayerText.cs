@@ -1,11 +1,13 @@
+using MiniPaint.Core.Document;
+
 namespace MiniPaint.Core.Typography;
 
 /// <summary>
 /// The editable text behind a text layer; the layer's pixels are its rendering.
 /// </summary>
-/// <param name="AnchorX">Anchor of the text (see <see cref="TextLayout"/>) from the layer's top-left pixel, so it moves with the layer.</param>
-/// <param name="Matrix">Rotation / stretch around the anchor.</param>
+/// <param name="AnchorX">Anchor of the text: see <see cref="TextLayout"/> and <see cref="LayerDrawing"/>.</param>
 public sealed record LayerText(TextContent Content, double AnchorX, double AnchorY, TextMatrix Matrix)
+    : LayerDrawing(AnchorX, AnchorY, Matrix)
 {
     private const int MaxNameLength = 32;
 

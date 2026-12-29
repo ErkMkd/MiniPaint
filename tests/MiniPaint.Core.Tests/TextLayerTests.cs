@@ -409,7 +409,7 @@ public class TextLayerTests
         Assert.Throws<ObjectDisposedException>(() => edit.Insert("x")); // nobody listens
 
         Exception? reported = null;
-        ws.TextFailed += ex => reported = ex;
+        ws.DrawingFailed += ex => reported = ex;
         edit.Insert("x");
         Assert.IsType<ObjectDisposedException>(reported);
         Assert.Equal("Text", edit.Text);
@@ -436,7 +436,7 @@ public class TextLayerTests
         ws.AddLayerMask();
         Assert.False(ws.ApplyLayerMask());
 
-        Assert.True(ws.RasterizeText());
+        Assert.True(ws.RasterizeLayer());
         Assert.False(layer.IsText);
         Assert.Equal(pixels, layer.Pixels.PixelsReadOnly.ToArray());
         Assert.True(ws.ApplyLayerMask());
@@ -460,6 +460,15 @@ public class TextLayerTests
         ws.CommitTextEdit();
         Assert.Equal((255, 0), (At(45, row), At(55, row)));
         Assert.Equal(0, At(layer.OffsetX + layer.Pixels.Width - 1, row)); // the hidden side stays hidden
+
+        // Typed again from a single letter, narrower than what the mask shows.
+        ws.BeginTextEdit(layer);
+        ws.ActiveTextEdit!.SelectAll();
+        ws.ActiveTextEdit.Insert("i");
+        ws.ActiveTextEdit.SelectAll();
+        ws.ActiveTextEdit.Insert("Mask again");
+        ws.CommitTextEdit();
+        Assert.Equal((255, 0), (At(45, row), At(55, row)));
     }
 
     [Fact]
@@ -518,7 +527,7 @@ public class TextLayerTests
         Assert.Equal(1, SavedVersion(ws.Document));
         AddText(ws, "v4");
         Assert.Equal(4, SavedVersion(ws.Document));
-        ws.RasterizeText();
+        ws.RasterizeLayer();
         Assert.Equal(1, SavedVersion(ws.Document));
     }
 

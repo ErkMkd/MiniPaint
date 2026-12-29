@@ -15,6 +15,7 @@ using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Project;
 using MiniPaint.App.Services;
 using MiniPaint.Core.Selection;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 using MiniPaint.Inpainting;
 using MiniPaint.Segmentation;
@@ -216,6 +217,91 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(TextStyle));
     }
 
+    private void SyncToolOptions()
+    {
+        SyncTextOptions();
+        SyncShapeOptions();
+    }
+
+    // --- Shape tool ---
+
+    /// <summary>Options bar of the Shape tool; its style is also the one of the next new shape.</summary>
+    public ShapeOptionsViewModel ShapeOptions { get; } = new();
+
+    /// <summary>Kind and style of the next shape.</summary>
+    public ShapeContent ShapeTemplate => new(ShapeOptions.Kind, 0, 0, ShapeOptions.Style);
+
+    public bool ShowShapeOptions => CurrentTool == CanvasTool.Shape && !IsTransforming;
+
+    /// <summary>
+    /// The shape that was active when the other kind was chosen: the options bar no longer shows it, until
+    /// it is picked again. A new shape cancelled or undone comes back to it, and keeps the options chosen.
+    /// </summary>
+    private Guid? _shapeSetAside;
+
+    /// <summary>
+    /// The active layer when the Shape tool can restyle it: a shape of the chosen kind (after choosing the
+    /// other kind, the options are for the next shape).
+    /// </summary>
+    private Layer? StyledShapeLayer =>
+        CurrentTool == CanvasTool.Shape && ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } layer &&
+        shape.Content.Kind == ShapeOptions.Kind ? layer : null;
+
+    private void OnShapeStyleEdited(ShapeStyle style)
+    {
+        if (ActiveWorkspace is { } ws && StyledShapeLayer is { } layer)
+            ws.SetShapeStyle(layer, style);
+        OnPropertyChanged(nameof(ShapeTemplate));
+    }
+
+    /// <summary>Show the kind and style of the active shape layer in the options bar.</summary>
+    private void SyncShapeOptions()
+    {
+        if (ActiveWorkspace is { } ws)
+            ShapeOptions.SetDpi(ws.Document.Dpi);
+        if (CurrentTool != CanvasTool.Shape)
+            _shapeSetAside = null;
+        else if (ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } active &&
+                 (active.Id != _shapeSetAside || shape.Content.Kind == ShapeOptions.Kind))
+            ShapeOptions.Load(shape.Content.Kind, shape.Content.Style);
+        OnPropertyChanged(nameof(ShapeTemplate));
+    }
+
+    /// <summary>The other kind is for the next shape; back to the kind of the active shape shows that one again.</summary>
+    private void OnShapeKindChosen()
+    {
+        _shapeSetAside = ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } active &&
+                         shape.Content.Kind != ShapeOptions.Kind ? active.Id : null;
+        SyncShapeOptions();
+    }
+
+    /// <summary>A shape was clicked on the canvas: show it, also when the other kind was chosen since.</summary>
+    public void ShowPickedShape()
+    {
+        _shapeSetAside = null;
+        SyncShapeOptions();
+    }
+
+    /// <summary>Size of the shape being drawn or dragged, for the status bar.</summary>
+    private static string DescribeShape(DocumentWorkspace ws)
+    {
+        if (ws.Document.ActiveLayer?.Shape?.Content is not { } shape) return "";
+        double dpi = ws.Document.Dpi;
+        var (unit, name) = dpi == PrintSize.DefaultDpi ? (LengthUnit.Pixels, "px") : (LengthUnit.Millimeters, "mm");
+        string Length(double pixels) => PrintSize.FromPixels(pixels, unit, dpi).ToString("0.#");
+        return shape.IsLine
+            ? $"Line {Length(shape.Length)} {name}  ·  Shift: steps of 45° · Esc cancels"
+            : $"Rectangle {Length(shape.Width)} × {Length(shape.Height)} {name}  ·  Shift: square, or same proportions · Esc cancels";
+    }
+
+    [RelayCommand]
+    private void SetToolShape()
+    {
+        EndCanvasModes();
+        CurrentTool = CanvasTool.Shape;
+        SyncTransformUi();
+    }
+
     partial void OnMaskBrushSizeValueChanged(decimal value) => OnPropertyChanged(nameof(MaskBrushOptions));
     partial void OnMaskBrushHardnessChanged(double value) => OnPropertyChanged(nameof(MaskBrushOptions));
     partial void OnMaskBrushOpacityChanged(double value) => OnPropertyChanged(nameof(MaskBrushOptions));
@@ -248,13 +334,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsMaskBrushTool));
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
-        SyncTextOptions();
+        OnPropertyChanged(nameof(ShowShapeOptions));
+        SyncToolOptions();
     }
 
     partial void OnIsTransformingChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
+        OnPropertyChanged(nameof(ShowShapeOptions));
     }
 
     partial void OnIsEditingSelectionChanged(bool value) => OnPropertyChanged(nameof(ShowSelectionOptions));
@@ -266,6 +354,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         SelectedWandSample = WandSamples[0];
         _manager.Changed += RefreshFromManager;
         TextOptions.StyleEdited += OnTextStyleEdited;
+        ShapeOptions.StyleEdited += OnShapeStyleEdited;
+        ShapeOptions.KindChosen += OnShapeKindChosen;
         // Demo document on first run is created from the window Opened handler.
     }
 
@@ -322,6 +412,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
         var ws = ActiveWorkspace;
+        if (value.Id != ws.Document.ActiveLayerId)
+            _shapeSetAside = null; // chosen in the panel
         ws.Document.ActiveLayerId = value.Id;
         if (ws.ActiveTextEdit is { } edit && edit.Layer.Id != value.Id)
         {
@@ -334,7 +426,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         RefreshNodeFilters();
         SelectedBlendOption = BlendModeNames.GetOption(value.BlendMode);
         TransformOpacity = value.Opacity;
-        SyncTextOptions();
+        SyncToolOptions();
         // No InvalidateComposite: the active layer does not change the merged image, and
         // recompositing here re-ran the whole pipeline (dither included) on every UI refresh.
         UpdateStatus();
@@ -361,11 +453,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         return ws.Document.FindNode(node.Id) is not null;
     }
 
-    private void OnTextFailed(Exception exception)
+    private void OnDrawingFailed(Exception exception)
     {
-        AppLog.Error("Text could not be drawn", exception);
-        StatusText = "This text could not be drawn with these settings — it stays as it was.";
-        Dispatcher.UIThread.Post(SyncTextOptions); // the options bar shows the refused choice
+        AppLog.Error("Text or shape could not be drawn", exception);
+        StatusText = "This could not be drawn with these settings — the layer stays as it was.";
+        Dispatcher.UIThread.Post(SyncToolOptions); // the options bar shows the refused choice
     }
 
     private void RefreshFromManager()
@@ -375,7 +467,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         foreach (var ws in _manager.Workspaces)
         {
             if (existing.Contains(ws)) continue;
-            ws.TextFailed += OnTextFailed;
+            ws.DrawingFailed += OnDrawingFailed;
             Tabs.Add(new DocumentTabViewModel(ws));
         }
 
@@ -503,7 +595,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             CursorText = $"{cx}, {cy}";
         IsTransforming = ws.IsTransforming;
         IsEditingSelection = ws.IsEditingSelection;
-        SyncTextOptions();
+        SyncToolOptions();
         if (ws.ActiveTransform is { } t)
         {
             TransformOpacity = ws.IsSelectionTransform
@@ -529,6 +621,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             StatusText = _busyStatus ??
                 (ws.IsEditingText
                     ? "Typing text — Esc or Ctrl+Enter when done · Ctrl+drag moves it · drag an edge to wrap"
+                    : ws.IsEditingShape
+                    ? DescribeShape(ws)
+                    : CurrentTool == CanvasTool.Shape
+                    ? "Drag to draw · click a shape to change it · drag its handles · Ctrl+drag moves it"
                     : CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
                     ? "Mask Brush paints a layer's mask — select a layer, not a group"
                     : ws.Document.IsDirty ? "Modified" : "Saved");
@@ -1204,7 +1300,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private void Cut()
     {
         if (RouteToText(TextEditAction.Cut)) return;
-        if (ActiveWorkspace is { Selection.HasSelection: true, Document.ActiveLayer.IsText: true })
+        if (ActiveWorkspace is { Selection.HasSelection: true, Document.ActiveLayer.IsDrawn: true })
         {
             StatusText = RasterizeFirst;
             return;
@@ -1527,7 +1623,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     // --- Text ---
 
-    private const string RasterizeFirst = "This is a text layer: Layer → Rasterize Text turns it into pixels first.";
+    private const string RasterizeFirst = "This is a text or shape layer: Layer → Rasterize Layer turns it into pixels first.";
 
     private bool RouteToText(TextEditAction action)
     {
@@ -1561,12 +1657,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private void RasterizeText()
+    private void RasterizeLayer()
     {
         if (ActiveWorkspace is not { } ws) return;
-        StatusText = ws.RasterizeText()
-            ? "Text turned into pixels — Undo makes it editable again"
-            : "The active layer is not a text layer.";
+        StatusText = ws.RasterizeLayer()
+            ? "Layer turned into pixels — Undo makes it editable again"
+            : "The active layer is not a text or shape layer.";
         RefreshLayers();
     }
 
@@ -1824,7 +1920,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ws is null) return;
         if (!ws.ApplyLayerMask())
         {
-            StatusText = ws.Document.ActiveLayer is { IsText: true, HasMask: true } ? RasterizeFirst : "The active layer has no mask.";
+            StatusText = ws.Document.ActiveLayer is { IsDrawn: true, HasMask: true } ? RasterizeFirst : "The active layer has no mask.";
             return;
         }
         RefreshLayers();

@@ -94,8 +94,8 @@
                   ToolTip.Tip="Bake the mask into the layer's transparency" />
         <MenuItem Header="Delete Layer Mask" Command="{Binding DeleteLayerMaskCommand}" />
         <Separator />
-        <MenuItem Header="Rasteri_ze Text" Command="{Binding RasterizeTextCommand}"
-                  ToolTip.Tip="Turn the text layer into pixels, so every tool can change it (the text is no longer editable)" />
+        <MenuItem Header="Rasteri_ze Layer" Command="{Binding RasterizeLayerCommand}"
+                  ToolTip.Tip="Turn a text or shape layer into pixels, so every tool can change it (it is no longer editable as text or shape)" />
       </MenuItem>
       <MenuItem Header="Fil_ter">
         <MenuItem Header="_Brightness/Contrast..." Command="{Binding AddBrightnessContrastCommand}"
@@ -190,6 +190,12 @@
                   Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=Text}"
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/text.png" Width="28" Height="28" Stretch="Uniform" />
+          </Button>
+          <Button ToolTip.Tip="Shape (U) — drag to draw a line or rectangle · Shift: straight line, square · click a shape to change it · Ctrl+drag moves it"
+                  Command="{Binding SetToolShapeCommand}"
+                  Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=Shape}"
+                  HorizontalAlignment="Stretch" Height="44" Padding="6">
+            <Image Source="/Assets/Icons/shape.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
           <Button ToolTip.Tip="Pan (H / Space+drag)"
                   Command="{Binding SetToolPanCommand}"
@@ -341,6 +347,10 @@
                 IsVisible="{Binding ShowTextOptions}">
           <views:TextOptionsBar x:Name="TextBar" DataContext="{Binding TextOptions}" />
         </Border>
+        <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
+                IsVisible="{Binding ShowShapeOptions}">
+          <views:ShapeOptionsBar x:Name="ShapeBar" DataContext="{Binding ShapeOptions}" />
+        </Border>
         <Border Background="#1E1E1E">
           <ctrl:ImageCanvas x:Name="Canvas"
                             Workspace="{Binding ActiveWorkspace}"
@@ -349,7 +359,8 @@
                             WandOptions="{Binding WandOptions}"
                             LassoAntiAlias="{Binding LassoAntiAlias}"
                             MaskBrush="{Binding MaskBrushOptions}"
-                            TextStyle="{Binding TextStyle}" />
+                            TextStyle="{Binding TextStyle}"
+                            ShapeTemplate="{Binding ShapeTemplate}" />
         </Border>
       </DockPanel>
 
@@ -422,7 +433,7 @@
                 <MenuItem Header="Apply Layer Mask" Command="{Binding ApplyLayerMaskCommand}" />
                 <MenuItem Header="Delete Layer Mask" Command="{Binding DeleteLayerMaskCommand}" />
                 <Separator />
-                <MenuItem Header="Rasterize Text" Command="{Binding RasterizeTextCommand}" />
+                <MenuItem Header="Rasterize Layer" Command="{Binding RasterizeLayerCommand}" />
               </ContextMenu>
             </ListBox.ContextMenu>
             <ListBox.ItemTemplate>
@@ -444,6 +455,12 @@
                       <TextBlock DockPanel.Dock="Left" IsVisible="{Binding IsText}" Text="T" FontFamily="Georgia" FontWeight="Bold"
                                  Foreground="#9CDCFE" VerticalAlignment="Center"
                                  ToolTip.Tip="Text layer — click its text with the Text tool (T) to edit it" />
+                      <Path DockPanel.Dock="Left" IsVisible="{Binding IsLine}" VerticalAlignment="Center"
+                            Data="M1,10 L11,1" Stroke="#9CDCFE" StrokeThickness="1.5" Width="12" Height="11"
+                            ToolTip.Tip="Line — click it with the Shape tool (U) to change it" />
+                      <Path DockPanel.Dock="Left" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center"
+                            Data="M1,1 H11 V10 H1 Z" Stroke="#9CDCFE" StrokeThickness="1.5" Width="12" Height="11"
+                            ToolTip.Tip="Rectangle — click it with the Shape tool (U) to change it" />
                       <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </DockPanel>
                     <TextBlock Text="{Binding BlendModeLabel}" Foreground="#777" FontSize="10" />

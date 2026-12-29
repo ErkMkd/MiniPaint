@@ -4,6 +4,7 @@ using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Project;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
@@ -141,6 +142,34 @@ public class PdfExportTests
             Assert.Equal(new PdfExportResult(0, 1), pdf.Result);
             Assert.Equal("Studio", pdf.Text);
             Assert.Single(pdf.Images);
+        }
+    }
+
+    [Fact]
+    public void Shapes_AreDrawn_NotImages()
+    {
+        using var ws = NewPage();
+        Add(new ShapeContent(ShapeKind.Rectangle, 200, 877, new ShapeStyle { Fill = new TextColor(30, 60, 90) }), 0, 0);
+        Add(new ShapeContent(ShapeKind.Rectangle, 100, 20, new ShapeStyle { CornerRadius = 10, HasStroke = true }), 20, 40).Opacity = 0.5f;
+        Add(new ShapeContent(ShapeKind.Line, 300, 0, new ShapeStyle { StrokeWidth = 2 }), 250, 100);
+        AddText(ws, "Studio", x: 250, y: 120);
+        var pdf = Export(ws);
+        Assert.Empty(pdf.Images);
+        Assert.Equal("Studio", pdf.Text);
+        var column = pdf.Page.Paths.First(p => p.IsFilled && p.GetBoundingRectangle() is { Width: > 150 and < 250 }).GetBoundingRectangle()!.Value;
+        Assert.Equal((0, 200 * 72 / 75.0), (Math.Round(column.Left, 3), Math.Round(column.Width, 3)));
+
+        // A mask changes the pixels of a shape: it becomes an image.
+        ws.SelectLayer(ws.Document.Layers[1]);
+        ws.AddLayerMask();
+        Assert.Single(Export(ws).Images);
+
+        Layer Add(ShapeContent content, double x, double y)
+        {
+            var layer = new Layer("Shape", 1, 1);
+            layer.SetShape(new PlacedShape(content, x, y, TextMatrix.Identity));
+            ws.Document.AddLayer(layer);
+            return layer;
         }
     }
 

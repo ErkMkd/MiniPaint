@@ -10,6 +10,7 @@ using MiniPaint.Core.Document;
 using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
 using MiniPaint.Core.Selection;
+using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Transform;
 using MiniPaint.Core.Typography;
 using MiniPaint.Segmentation;
@@ -27,7 +28,8 @@ public enum CanvasTool
     MoveLayer,
     FreeTransform,
     MaskBrush,
-    Text
+    Text,
+    Shape
 }
 
 /// <summary>Edit menu entries that act on the text while it is typed.</summary>
@@ -67,6 +69,11 @@ public sealed class ImageCanvas : Control
     /// <summary>Text tool: style of the next new text.</summary>
     public static readonly StyledProperty<TextStyle> TextStyleProperty =
         AvaloniaProperty.Register<ImageCanvas, TextStyle>(nameof(TextStyle), new TextStyle());
+
+    /// <summary>Shape tool: kind and style of the next new shape.</summary>
+    public static readonly StyledProperty<ShapeContent> ShapeTemplateProperty =
+        AvaloniaProperty.Register<ImageCanvas, ShapeContent>(
+            nameof(ShapeTemplate), new ShapeContent(ShapeKind.Rectangle, 0, 0, new ShapeStyle()));
 
     private WriteableBitmap? _bitmap;
     /// <summary>Workspace + composite version currently uploaded into <see cref="_bitmap"/>.</summary>
@@ -112,13 +119,31 @@ public sealed class ImageCanvas : Control
     private Point? _brushHover;
     private Cursor? _hiddenCursor;
 
+    private enum ShapeDrag { None, Press, Handle, Move }
+
+    /// <summary>What the pointer does while pressed with the Shape tool (Press = nothing yet: a click, or a new shape).</summary>
+    private ShapeDrag _shapeDrag;
+    private Point _shapePress;
+    /// <summary>The same in the document: the wheel can zoom during the drag.</summary>
+    private Point _shapePressInDoc;
+    private PlacedShape? _shapeAtPress;
+    private int _shapeHandle;
+    /// <summary>From the pointer to the handle when it was pressed, so the handle does not jump to the pointer.</summary>
+    private Vector _shapeHandleOffset;
+
+    /// <summary>A shorter drag is a click.</summary>
+    private const double ShapeDragThreshold = 4;
+
+    /// <summary>How close to a shape or a handle a click still counts.</summary>
+    private const double ShapeClickMargin = 6;
+
     private enum TextDrag { None, NewBox, Select, Move, LeftEdge, RightEdge }
 
-    /// <summary>Text tool gesture in progress, from where (screen), and the text anchor at that moment.</summary>
+    /// <summary>Text tool gesture in progress, from where (screen), and from the pointer to the text anchor then.</summary>
     private TextDrag _textDrag;
     private Point _textPress;
     private Point _lastTextPointer;
-    private (double X, double Y) _textAnchorAtPress;
+    private Vector _textAnchorOffset;
 
     /// <summary>A drag shorter than this (screen pixels) is a click: text without a box.</summary>
     private const double TextBoxDragThreshold = 6;
@@ -196,6 +221,15 @@ public sealed class ImageCanvas : Control
         set => SetValue(TextStyleProperty, value);
     }
 
+    public ShapeContent ShapeTemplate
+    {
+        get => GetValue(ShapeTemplateProperty);
+        set => SetValue(ShapeTemplateProperty, value);
+    }
+
+    /// <summary>A shape was clicked with the Shape tool (its layer is now the active one).</summary>
+    public event Action? ShapePicked;
+
     public event Action? StatusChanged;
     public event Action? TransformModeChanged;
 
@@ -214,7 +248,7 @@ public sealed class ImageCanvas : Control
 
     static ImageCanvas()
     {
-        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty);
+        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty, ShapeTemplateProperty);
         FocusableProperty.OverrideDefaultValue<ImageCanvas>(true);
     }
 
@@ -250,6 +284,7 @@ public sealed class ImageCanvas : Control
                 oldWs.Changed -= OnWorkspaceChanged;
             }
             _textDrag = TextDrag.None;
+            _shapeDrag = ShapeDrag.None;
             if (change.NewValue is DocumentWorkspace newWs)
             {
                 newWs.Changed += OnWorkspaceChanged;
@@ -260,6 +295,7 @@ public sealed class ImageCanvas : Control
         else if (change.Property == ToolProperty)
         {
             CancelLasso();
+            _shapeDrag = ShapeDrag.None;
             // The brush draws its own outline instead of the system cursor.
             Cursor = Tool == CanvasTool.MaskBrush ? _hiddenCursor ??= new Cursor(StandardCursorType.None) : Cursor.Default;
         }
@@ -287,6 +323,14 @@ public sealed class ImageCanvas : Control
             // Keys that type a character are left alone: they come back as text input.
             e.Handled = HandleTextKey(ws, text, e);
             base.OnKeyDown(e);
+            return;
+        }
+
+        if (ws?.IsEditingShape == true && e.Key == Key.Escape)
+        {
+            _shapeDrag = ShapeDrag.None;
+            ws.CancelShapeEdit();
+            e.Handled = true;
             return;
         }
 
@@ -426,6 +470,14 @@ public sealed class ImageCanvas : Control
             return;
         }
 
+        if (Tool == CanvasTool.Shape)
+        {
+            PressShape(ws, p, e.KeyModifiers);
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         if (Tool == CanvasTool.FreeTransform)
         {
             if (ws.BeginTransform())
@@ -558,8 +610,8 @@ public sealed class ImageCanvas : Control
             var (docX, docY) = ws.ScreenToDocument(p.X, p.Y);
 
             // Selection present → lift selected pixels and drag them with the marquee
-            // (a text layer has no pixels of its own to lift: it moves whole).
-            if (ws.Selection.HasSelection && !layer.IsText)
+            // (a text or shape layer has no pixels of its own to lift: it moves whole).
+            if (ws.Selection.HasSelection && !layer.IsDrawn)
             {
                 if (!BeginFloatingSelection(ws, layer, docX, docY))
                 {
@@ -857,6 +909,13 @@ public sealed class ImageCanvas : Control
             return;
         }
 
+        if (Tool == CanvasTool.Shape && !ws.IsTransforming)
+        {
+            MoveShapePointer(ws, p, e.KeyModifiers);
+            e.Handled = true;
+            return;
+        }
+
         if (ws.IsTransforming && ws.ActiveTransform is not null &&
             (_scaleIx is not null || _rotateIx is not null || _moveIx is not null))
         {
@@ -1007,6 +1066,7 @@ public sealed class ImageCanvas : Control
         var ws = Workspace;
         EndMaskStroke(ws);
         ReleaseText(ws, e.GetPosition(this));
+        ReleaseShape(ws, e.GetPosition(this));
 
         // Commit floating pixels before clamping the marquee (clamp may clear an off-canvas sel).
         if (_floatingPixels is not null && ws is not null)
@@ -1063,6 +1123,140 @@ public sealed class ImageCanvas : Control
         base.OnPointerReleased(e);
     }
 
+    // --- Shape tool ---
+
+    /// <summary>The active layer when its handles show: a shape of the kind chosen in the options bar.</summary>
+    private Layer? ShapeWithHandles(DocumentWorkspace ws) =>
+        Tool == CanvasTool.Shape && !ws.IsTransforming && ws.Document.ActiveLayer is { Shape: { } shape } layer &&
+        shape.Content.Kind == ShapeTemplate.Kind && DocumentWorkspace.IsShown(layer) ? layer : null;
+
+    /// <summary>
+    /// A handle of the active shape: change it. Ctrl: move the shape under the pointer. Elsewhere: a drag
+    /// draws a new shape (also over another one), a click picks the shape there.
+    /// </summary>
+    private void PressShape(DocumentWorkspace ws, Point p, KeyModifiers modifiers)
+    {
+        _shapePress = p;
+        var doc = _shapePressInDoc = ToDoc(ws, p);
+        var active = ShapeWithHandles(ws);
+        if (modifiers.HasFlag(KeyModifiers.Control))
+        {
+            double margin = ShapeClickMargin / ws.Zoom;
+            var target = PlacedShape.Of(active)?.IsHit(doc.X, doc.Y, margin) == true ? active : ws.ShapeLayerAt(doc.X, doc.Y, margin);
+            if (target is not null) BeginShapeDrag(ws, target, ShapeDrag.Move);
+            return;
+        }
+        if (active is not null && ShapeHandleUnder(ws, active, p) is { } handle)
+        {
+            _shapeHandle = handle;
+            var at = PlacedShape.Of(active)!.Handles.ElementAt(handle);
+            _shapeHandleOffset = new Point(at.X, at.Y) - doc;
+            BeginShapeDrag(ws, active, ShapeDrag.Handle);
+            return;
+        }
+        _shapeDrag = ShapeDrag.Press;
+    }
+
+    private void BeginShapeDrag(DocumentWorkspace ws, Layer layer, ShapeDrag drag)
+    {
+        if (!ws.BeginShapeEdit(layer)) return;
+        _shapeAtPress = PlacedShape.Of(layer);
+        _shapeDrag = drag;
+        ShapePicked?.Invoke();
+    }
+
+    private void MoveShapePointer(DocumentWorkspace ws, Point p, KeyModifiers modifiers)
+    {
+        var doc = ToDoc(ws, p);
+        var start = _shapePressInDoc;
+        bool shift = modifiers.HasFlag(KeyModifiers.Shift);
+        try
+        {
+            if (_shapeDrag == ShapeDrag.Press &&
+                Math.Max(Math.Abs(p.X - _shapePress.X), Math.Abs(p.Y - _shapePress.Y)) >= ShapeDragThreshold)
+            {
+                var template = ShapeTemplate;
+                _shapeAtPress = PlacedShape.StartAt(template.Kind, template.Style, start.X, start.Y);
+                _shapeHandle = PlacedShape.NewShapeHandle(template.Kind);
+                _shapeHandleOffset = default;
+                _shapeDrag = ShapeDrag.Handle;
+                ws.BeginNewShape(_shapeAtPress);
+            }
+
+            switch (_shapeDrag)
+            {
+                case ShapeDrag.Handle:
+                    var to = doc + _shapeHandleOffset;
+                    ws.UpdateShape(_shapeAtPress!.DragHandle(_shapeHandle, to.X, to.Y, constrain: shift));
+                    break;
+                case ShapeDrag.Move:
+                    double dx = Math.Round(doc.X - start.X), dy = Math.Round(doc.Y - start.Y);
+                    if (shift) (dx, dy) = Math.Abs(dx) >= Math.Abs(dy) ? (dx, 0.0) : (0.0, dy);
+                    ws.UpdateShape(_shapeAtPress!.MovedBy(dx, dy));
+                    break;
+                case ShapeDrag.None:
+                    Cursor = new Cursor(ShapeWithHandles(ws) is { } layer && ShapeHandleUnder(ws, layer, p) is not null
+                        ? StandardCursorType.SizeAll
+                        : StandardCursorType.Cross);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Shape drag failed", ex);
+            _shapeDrag = ShapeDrag.None;
+            ws.CancelShapeEdit();
+        }
+    }
+
+    private void ReleaseShape(DocumentWorkspace? ws, Point p)
+    {
+        var drag = _shapeDrag;
+        _shapeDrag = ShapeDrag.None;
+        if (ws is null || drag == ShapeDrag.None) return;
+        if (drag != ShapeDrag.Press)
+        {
+            ws.EndShapeEdit();
+            return;
+        }
+        var doc = ToDoc(ws, p);
+        if (ws.ShapeLayerAt(doc.X, doc.Y, ShapeClickMargin / ws.Zoom) is not { } layer) return;
+        ws.SelectLayer(layer);
+        ShapePicked?.Invoke();
+    }
+
+    private static int? ShapeHandleUnder(DocumentWorkspace ws, Layer layer, Point p)
+    {
+        int index = 0;
+        foreach (var handle in PlacedShape.Of(layer)!.Handles)
+        {
+            var at = ToScreen(ws, handle);
+            if (Math.Abs(at.X - p.X) <= ShapeClickMargin && Math.Abs(at.Y - p.Y) <= ShapeClickMargin) return index;
+            index++;
+        }
+        return null;
+    }
+
+    private static void DrawShapeHandles(DrawingContext context, DocumentWorkspace ws, PlacedShape shape)
+    {
+        // Not over a stroke: it would hide the color of a thin one.
+        if (!shape.Content.IsLine && !shape.Content.Style.HasStroke)
+        {
+            var outline = Polygon(ws, shape.Outline);
+            context.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), 1), outline);
+            context.DrawGeometry(null, new Pen(Brushes.DodgerBlue, 1) { DashStyle = new DashStyle([3, 3], 0) }, outline);
+        }
+        foreach (var handle in shape.Handles)
+            DrawHandle(context, ToScreen(ws, handle));
+    }
+
+    private static void DrawHandle(DrawingContext context, Point center)
+    {
+        var handle = new Rect(center.X - 4, center.Y - 4, 8, 8);
+        context.FillRectangle(Brushes.White, handle);
+        context.DrawRectangle(null, new Pen(Brushes.DodgerBlue, 1), handle);
+    }
+
     // --- Text tool ---
 
     /// <summary>
@@ -1080,7 +1274,7 @@ public sealed class ImageCanvas : Control
             if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
                 _textDrag = TextDrag.Move;
-                _textAnchorAtPress = (edit.AnchorX, edit.AnchorY);
+                _textAnchorOffset = new Point(edit.AnchorX, edit.AnchorY) - doc;
                 edit.EndStep();
                 return;
             }
@@ -1141,8 +1335,8 @@ public sealed class ImageCanvas : Control
                     edit.MoveCaret(index, extend: true);
                 break;
             case TextDrag.Move when edit is not null:
-                var start = ToDoc(ws, _textPress);
-                edit.MoveTo(Math.Round(_textAnchorAtPress.X + doc.X - start.X), Math.Round(_textAnchorAtPress.Y + doc.Y - start.Y));
+                var anchor = doc + _textAnchorOffset;
+                edit.MoveTo(Math.Round(anchor.X), Math.Round(anchor.Y));
                 break;
             case TextDrag.LeftEdge or TextDrag.RightEdge when edit is not null:
                 edit.DragEdge(_textDrag == TextDrag.RightEdge, Math.Round(doc.X), doc.Y);
@@ -1293,12 +1487,7 @@ public sealed class ImageCanvas : Control
             context.DrawGeometry(highlight, null, Polygon(ws, edit.Quad(rect)));
 
         foreach (bool right in new[] { false, true })
-        {
-            var center = ToScreen(ws, edit.EdgeHandle(right));
-            var handle = new Rect(center.X - 4, center.Y - 4, 8, 8);
-            context.FillRectangle(Brushes.White, handle);
-            context.DrawRectangle(null, new Pen(Brushes.DodgerBlue, 1), handle);
-        }
+            DrawHandle(context, ToScreen(ws, edit.EdgeHandle(right)));
 
         _caretVisible = CaretIsOn;
         if (!_caretVisible) return;
@@ -1383,6 +1572,11 @@ public sealed class ImageCanvas : Control
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         EndMaskStroke(Workspace); // e.g. the window lost focus mid-stroke
+        if (_shapeDrag != ShapeDrag.None)
+        {
+            _shapeDrag = ShapeDrag.None;
+            Workspace?.EndShapeEdit();
+        }
         base.OnPointerCaptureLost(e);
     }
 
@@ -1470,6 +1664,8 @@ public sealed class ImageCanvas : Control
             DrawTextEdit(context, ws, text);
         if (_textDrag == TextDrag.NewBox)
             DrawNewTextBox(context);
+        if (ShapeWithHandles(ws) is { } shapeLayer)
+            DrawShapeHandles(context, ws, PlacedShape.Of(shapeLayer)!);
 
         if (_selecting || _objectDragging)
             DrawMarquee(context, ws);

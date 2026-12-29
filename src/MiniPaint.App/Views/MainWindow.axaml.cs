@@ -60,6 +60,8 @@ public partial class MainWindow : Window
         Canvas.ItalicToggled += () => Vm.TextOptions.IsItalic = !Vm.TextOptions.IsItalic;
         Vm.TextActionRequested += action => Canvas.RunTextAction(action);
         Vm.CanvasFocusRequested += () => Canvas.Focus();
+        Canvas.ShapePicked += () => Vm.ShowPickedShape();
+        ShapeBar.ChoiceMade += () => Canvas.Focus();
         TextBar.FontViewerRequested += () => Vm.FontViewerCommand.Execute(null);
         TextBar.DoneRequested += () => Vm.CommitTextCommand.Execute(null);
         TextBar.CancelRequested += () => Vm.CancelTextCommand.Execute(null);
@@ -214,6 +216,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Back && e.KeyModifiers == KeyModifiers.Shift)
         { vm.ContentAwareFillCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.T && !ctrl && !vm.IsTransforming) { vm.SetToolTextCommand.Execute(null); e.Handled = true; }
+        else if (e.Key == Key.U && !ctrl && !vm.IsTransforming) { vm.SetToolShapeCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.V && !vm.IsTransforming) { vm.SetToolSelectCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.M && !vm.IsTransforming) { vm.SetToolMoveCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.W && !vm.IsTransforming) { vm.SetToolMagicWandCommand.Execute(null); e.Handled = true; }

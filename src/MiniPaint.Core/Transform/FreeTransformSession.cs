@@ -29,8 +29,8 @@ public sealed class FreeTransformSession : IDisposable
     /// <summary>The layer mask at the start (null when the layer has none); it follows the transform.</summary>
     public byte[]? OriginalMask { get; }
 
-    /// <summary>The text of a text layer at the start (null otherwise); it follows the transform.</summary>
-    public LayerText? OriginalText { get; }
+    /// <summary>The text or shape of the layer at the start (null without one); it follows the transform.</summary>
+    public LayerDrawing? OriginalDrawing { get; }
     public int OriginalOffsetX { get; }
     public int OriginalOffsetY { get; }
 
@@ -52,7 +52,7 @@ public sealed class FreeTransformSession : IDisposable
         Layer = layer ?? throw new ArgumentNullException(nameof(layer));
         OriginalPixels = layer.Pixels.Clone();
         OriginalMask = (byte[]?)layer.Mask?.Clone();
-        OriginalText = layer.Text;
+        OriginalDrawing = layer.Drawing;
         OriginalOffsetX = layer.OffsetX;
         OriginalOffsetY = layer.OffsetY;
         PivotX = OriginalOffsetX + OriginalPixels.Width / 2.0;

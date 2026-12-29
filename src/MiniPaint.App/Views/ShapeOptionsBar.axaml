@@ -1,0 +1,60 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:MiniPaint.App.ViewModels"
+             x:Class="MiniPaint.App.Views.ShapeOptionsBar"
+             x:DataType="vm:ShapeOptionsViewModel">
+
+  <UserControl.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Foreground" Value="#AAA" />
+    </Style>
+    <Style Selector="ToggleButton">
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+  </UserControl.Styles>
+
+  <WrapPanel ItemSpacing="8" LineSpacing="4">
+    <StackPanel Orientation="Horizontal" Spacing="2">
+      <ToggleButton Content="Line" IsChecked="{Binding IsLine}" ToolTip.Tip="Drag to draw a line; Shift keeps it straight (steps of 45°)" />
+      <ToggleButton Content="Rectangle" IsChecked="{Binding IsRectangle}" ToolTip.Tip="Drag to draw a rectangle; Shift makes a square" />
+    </StackPanel>
+
+    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsRectangle}">
+      <CheckBox Content="Fill" IsChecked="{Binding HasFill}" VerticalAlignment="Center" Focusable="False"
+                ToolTip.Tip="Paint the inside" />
+      <ColorPicker Color="{Binding Fill}" IsEnabled="{Binding HasFill}" VerticalAlignment="Center" Height="32"
+                   ColorSpectrumComponents="SaturationValue" ToolTip.Tip="Fill color" />
+    </StackPanel>
+
+    <StackPanel Orientation="Horizontal" Spacing="6">
+      <CheckBox Content="Outline" IsChecked="{Binding HasStroke}" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center" Focusable="False"
+                ToolTip.Tip="Paint a border, inside the edges" />
+      <!-- Two pickers: a line always has its color. -->
+      <ColorPicker Color="{Binding Stroke}" IsEnabled="{Binding HasStroke}" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center" Height="32"
+                   ColorSpectrumComponents="SaturationValue" ToolTip.Tip="Outline color" />
+      <ColorPicker Color="{Binding Stroke}" IsVisible="{Binding IsLine}" VerticalAlignment="Center" Height="32"
+                   ColorSpectrumComponents="SaturationValue" ToolTip.Tip="Line color" />
+      <TextBlock Classes="label" Text="Width" />
+      <NumericUpDown Width="112" Minimum="0.1" Maximum="2000" Increment="0.5" FormatString="0.##"
+                     Value="{Binding StrokeWidth}"
+                     ToolTip.Tip="Thickness of the line or outline in points, at the document's resolution" />
+      <TextBlock Classes="label" Text="pt" />
+    </StackPanel>
+
+    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsRectangle}">
+      <TextBlock Classes="label" Text="Corners" />
+      <NumericUpDown Width="112" Minimum="0" Maximum="2000" Increment="1" FormatString="0.##"
+                     Value="{Binding CornerRadius}"
+                     ToolTip.Tip="Radius of the corners in points; 0 = square. A large value rounds the ends completely" />
+      <TextBlock Classes="label" Text="pt" />
+    </StackPanel>
+
+    <CheckBox Content="Anti-alias" IsChecked="{Binding AntiAlias}" VerticalAlignment="Center" Focusable="False"
+              ToolTip.Tip="Smooth edges. Turn off for pixel art and palette modes." />
+  </WrapPanel>
+</UserControl>
