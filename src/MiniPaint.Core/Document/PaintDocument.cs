@@ -1,6 +1,7 @@
 using MiniPaint.Core.ColorMode;
 using MiniPaint.Core.Composition;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 
 namespace MiniPaint.Core.Document;
 
@@ -30,6 +31,9 @@ public sealed class PaintDocument : IDisposable
         get;
         set => field = PrintSize.SanitizeDpi(value);
     } = PrintSize.DefaultDpi;
+
+    /// <summary>Lines to align things on, saved with the project. A change replaces the list.</summary>
+    public IReadOnlyList<Guide> Guides { get; set; } = [];
 
     /// <summary>The active entry of the layer stack: a layer or a group.</summary>
     public Guid? ActiveLayerId { get; set; }

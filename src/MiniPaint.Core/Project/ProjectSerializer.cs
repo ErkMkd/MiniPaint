@@ -6,6 +6,7 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 
@@ -63,6 +64,8 @@ public static class ProjectSerializer
                 Width = document.Width,
                 Height = document.Height,
                 Dpi = document.Dpi == PrintSize.DefaultDpi ? null : document.Dpi,
+                VerticalGuides = GuidePositions(document, vertical: true),
+                HorizontalGuides = GuidePositions(document, vertical: false),
                 ActiveLayerIndex = tree
                     ? allNodes.FindIndex(n => n.Id == document.ActiveLayerId)
                     : IndexOf(layers, document.ActiveLayerId),
@@ -140,7 +143,10 @@ public static class ProjectSerializer
         var doc = new PaintDocument(manifest.Name ?? Path.GetFileNameWithoutExtension(path), manifest.Width, manifest.Height)
         {
             ProjectPath = path,
-            Dpi = manifest.Dpi ?? PrintSize.DefaultDpi
+            Dpi = manifest.Dpi ?? PrintSize.DefaultDpi,
+            Guides = (manifest.VerticalGuides ?? []).Select(p => new Guide(true, p))
+                .Concat((manifest.HorizontalGuides ?? []).Select(p => new Guide(false, p)))
+                .ToList()
         };
 
         if (manifest.Nodes is { } nodes)
@@ -374,6 +380,12 @@ public static class ProjectSerializer
         return -1;
     }
 
+    private static List<int>? GuidePositions(PaintDocument document, bool vertical)
+    {
+        var positions = document.Guides.Where(g => g.IsVertical == vertical).Select(g => g.Position).ToList();
+        return positions.Count > 0 ? positions : null;
+    }
+
     private sealed class ProjectManifest
     {
         public int Version { get; set; }
@@ -383,6 +395,10 @@ public static class ProjectSerializer
 
         /// <summary>Left out at the default 72 dpi. Not a new version: older builds open the project without it.</summary>
         public double? Dpi { get; set; }
+
+        /// <summary>Pixels from the left and from the top; left out when there are none. Older builds ignore them.</summary>
+        public List<int>? VerticalGuides { get; set; }
+        public List<int>? HorizontalGuides { get; set; }
 
         public int ActiveLayerIndex { get; set; }
         public string? ColorMode { get; set; }

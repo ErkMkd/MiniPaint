@@ -29,6 +29,17 @@ public static class PrintSize
         FormattableString.Invariant(
             $"{FromPixels(width, LengthUnit.Millimeters, dpi):0.#} × {FromPixels(height, LengthUnit.Millimeters, dpi):0.#} mm");
 
+    /// <summary>What sizes are shown in: pixels when no resolution was chosen, else millimeters.</summary>
+    public static LengthUnit DisplayUnit(double dpi) => dpi == DefaultDpi ? LengthUnit.Pixels : LengthUnit.Millimeters;
+
+    public static string Symbol(LengthUnit unit) => unit switch
+    {
+        LengthUnit.Millimeters => "mm",
+        LengthUnit.Centimeters => "cm",
+        LengthUnit.Inches => "in",
+        _ => "px"
+    };
+
     private static double PixelsPer(LengthUnit unit, double dpi) => unit switch
     {
         LengthUnit.Millimeters => dpi / 25.4,

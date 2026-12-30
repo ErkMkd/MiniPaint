@@ -3,6 +3,7 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Selection;
 using MiniPaint.Core.Shapes;
 
@@ -728,19 +729,74 @@ public sealed class ResolutionCommand(PaintDocument document, double dpi, Action
     }
 }
 
+/// <summary>Other guides: added, moved, removed.</summary>
+public sealed class GuidesCommand(PaintDocument document, IReadOnlyList<Guide> guides, string name) : IEditCommand
+{
+    private readonly IReadOnlyList<Guide> _before = document.Guides;
+
+    public string Name => name;
+
+    public void Execute() => document.Guides = guides;
+    public void Undo() => document.Guides = _before;
+}
+
+/// <summary>
+/// Move a layer, or all the layers of a group together. While it is dragged, <see cref="MoveTo"/> shows
+/// the layers at the new place; the step is recorded at the end.
+/// </summary>
+public sealed class MoveLayersCommand : IEditCommand
+{
+    private readonly (Layer Layer, int X, int Y)[] _from;
+
+    public string Name { get; }
+    public LayerNode Node { get; }
+
+    /// <summary>How far from where the layers were at first.</summary>
+    public int Dx { get; private set; }
+    public int Dy { get; private set; }
+
+    public MoveLayersCommand(LayerNode node, string name)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        Node = node;
+        Name = name;
+        _from = node.SelfAndDescendants().OfType<Layer>().Select(l => (l, l.OffsetX, l.OffsetY)).ToArray();
+    }
+
+    public void MoveTo(int dx, int dy)
+    {
+        (Dx, Dy) = (dx, dy);
+        Place(dx, dy);
+    }
+
+    public void Execute() => Place(Dx, Dy);
+    public void Undo() => Place(0, 0);
+
+    private void Place(int dx, int dy)
+    {
+        foreach (var (layer, x, y) in _from)
+        {
+            layer.OffsetX = x + dx;
+            layer.OffsetY = y + dy;
+        }
+    }
+}
+
 internal sealed class DocumentSnapshot : IDisposable
 {
     public int Width { get; }
     public int Height { get; }
     private readonly double _dpi;
+    private readonly IReadOnlyList<Guide> _guides;
     private readonly LayerSnap[] _layers;
     private bool _disposed;
 
-    private DocumentSnapshot(int width, int height, double dpi, LayerSnap[] layers)
+    private DocumentSnapshot(int width, int height, double dpi, IReadOnlyList<Guide> guides, LayerSnap[] layers)
     {
         Width = width;
         Height = height;
         _dpi = dpi;
+        _guides = guides;
         _layers = layers;
     }
 
@@ -759,13 +815,14 @@ internal sealed class DocumentSnapshot : IDisposable
                 layer.Drawing);
         }
 
-        return new DocumentSnapshot(document.Width, document.Height, document.Dpi, layers);
+        return new DocumentSnapshot(document.Width, document.Height, document.Dpi, document.Guides, layers);
     }
 
     public void RestoreInto(PaintDocument document)
     {
         document.SetSize(Width, Height);
         document.Dpi = _dpi;
+        document.Guides = _guides;
         foreach (var snap in _layers)
         {
             Layer? layer = null;

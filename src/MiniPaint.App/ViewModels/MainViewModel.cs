@@ -12,6 +12,7 @@ using MiniPaint.Core.Document;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Project;
 using MiniPaint.App.Services;
 using MiniPaint.Core.Selection;
@@ -287,11 +288,53 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         if (ws.Document.ActiveLayer?.Shape?.Content is not { } shape) return "";
         double dpi = ws.Document.Dpi;
-        var (unit, name) = dpi == PrintSize.DefaultDpi ? (LengthUnit.Pixels, "px") : (LengthUnit.Millimeters, "mm");
-        string Length(double pixels) => PrintSize.FromPixels(pixels, unit, dpi).ToString("0.#");
         return shape.IsLine
-            ? $"Line {Length(shape.Length)} {name}  ·  Shift: steps of 45° · Esc cancels"
-            : $"Rectangle {Length(shape.Width)} × {Length(shape.Height)} {name}  ·  Shift: square, or same proportions · Esc cancels";
+            ? $"Line {DescribeLength(shape.Length, dpi)}  ·  Shift: steps of 45° · Esc cancels"
+            : $"Rectangle {DescribeNumber(shape.Width, dpi)} × {DescribeLength(shape.Height, dpi)}  ·  Shift: square, or same proportions · Esc cancels";
+    }
+
+    /// <summary>"12.5 mm", or "148 px" without a chosen resolution.</summary>
+    private static string DescribeLength(double pixels, double dpi) =>
+        $"{DescribeNumber(pixels, dpi)} {PrintSize.Symbol(PrintSize.DisplayUnit(dpi))}";
+
+    private static string DescribeNumber(double pixels, double dpi) =>
+        PrintSize.FromPixels(pixels, PrintSize.DisplayUnit(dpi), dpi).ToString("0.#");
+
+    // --- Rulers, guides, alignment ---
+
+    [ObservableProperty] public partial bool ShowRulers { get; set; } = true;
+    [ObservableProperty] public partial bool ShowGuides { get; set; } = true;
+    [ObservableProperty] public partial bool SnapEnabled { get; set; } = true;
+
+    /// <summary>The guide being dragged on the canvas (no position: off the page), shown in the status bar.</summary>
+    public (bool IsVertical, int? Position)? DraggedGuide { get; set; }
+
+    public bool ShowMoveOptions => CurrentTool == CanvasTool.MoveLayer && !IsTransforming && !IsEditingSelection;
+
+    private static string DescribeGuide((bool IsVertical, int? Position) guide, double dpi) => guide.Position is { } position
+        ? $"Guide at {DescribeLength(position, dpi)} from the {(guide.IsVertical ? "left" : "top")}  ·  Esc cancels"
+        : "Guide — drag it onto the page; off the page it is removed";
+
+    [RelayCommand]
+    private void ClearGuides() => ActiveWorkspace?.SetGuides([], "Clear Guides");
+
+    [RelayCommand]
+    private async Task GuideLayoutAsync()
+    {
+        if (ActiveWorkspace is not { } ws || _window is null) return;
+        var vm = new GuideLayoutViewModel(ws.Document.Width, ws.Document.Height, ws.Document.Dpi);
+        if (await new Views.GuideLayoutWindow(vm).ShowDialog<bool?>(_window) != true || vm.Result is not { } guides) return;
+        ws.SetGuides(vm.ReplaceGuides ? guides : ws.Document.Guides.Concat(guides), "Guide Layout");
+        ShowGuides = true;
+    }
+
+    /// <summary>Layer → Align, and the buttons of the Move tool.</summary>
+    [RelayCommand]
+    private void Align(AlignEdge edge)
+    {
+        if (ActiveWorkspace is not { } ws) return;
+        if (!ws.Align(edge) && !ws.IsTransforming)
+            StatusText = "Nothing to align: the active layer is empty";
     }
 
     [RelayCommand]
@@ -335,6 +378,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
         OnPropertyChanged(nameof(ShowShapeOptions));
+        OnPropertyChanged(nameof(ShowMoveOptions));
         SyncToolOptions();
     }
 
@@ -343,9 +387,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
         OnPropertyChanged(nameof(ShowShapeOptions));
+        OnPropertyChanged(nameof(ShowMoveOptions));
     }
 
-    partial void OnIsEditingSelectionChanged(bool value) => OnPropertyChanged(nameof(ShowSelectionOptions));
+    partial void OnIsEditingSelectionChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowSelectionOptions));
+        OnPropertyChanged(nameof(ShowMoveOptions));
+    }
 
     public DocumentWorkspace? ActiveWorkspace => SelectedTab?.Workspace;
 
@@ -619,12 +668,16 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             TransformInfo = "";
             SelectionEditInfo = "";
             StatusText = _busyStatus ??
-                (ws.IsEditingText
+                (DraggedGuide is { } guide
+                    ? DescribeGuide(guide, doc.Dpi)
+                    : ws.IsEditingText
                     ? "Typing text — Esc or Ctrl+Enter when done · Ctrl+drag moves it · drag an edge to wrap"
                     : ws.IsEditingShape
                     ? DescribeShape(ws)
                     : CurrentTool == CanvasTool.Shape
                     ? "Drag to draw · click a shape to change it · drag its handles · Ctrl+drag moves it"
+                    : CurrentTool == CanvasTool.MoveLayer
+                    ? "Drag to move · arrows: 1 px, Shift+arrows: 10 px · drag a guide to move it, off the page to remove it"
                     : CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
                     ? "Mask Brush paints a layer's mask — select a layer, not a group"
                     : ws.Document.IsDirty ? "Modified" : "Saved");

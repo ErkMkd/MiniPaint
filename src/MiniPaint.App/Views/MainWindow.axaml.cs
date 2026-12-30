@@ -50,6 +50,7 @@ public partial class MainWindow : Window
         };
         Canvas.StatusChanged += () =>
         {
+            Vm.DraggedGuide = Canvas.DraggedGuide;
             Vm.UpdateStatus(Canvas.CursorDocX, Canvas.CursorDocY);
             Vm.ZoomText = Vm.ActiveWorkspace is { } w ? $"{w.Zoom * 100:0.#}%" : "";
         };
@@ -198,6 +199,8 @@ public partial class MainWindow : Window
         { vm.EditPaletteCommand.Execute(null); e.Handled = true; }
         else if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.G)
         { vm.UngroupCommand.Execute(null); e.Handled = true; }
+        else if (ctrl && !alt && e.Key == Key.R) { vm.ShowRulers = !vm.ShowRulers; e.Handled = true; }
+        else if (ctrl && !alt && e.Key == Key.H) { vm.ShowGuides = !vm.ShowGuides; e.Handled = true; }
         else if (ctrl && e.Key == Key.G) { vm.GroupLayerCommand.Execute(null); e.Handled = true; }
         else if (ctrl && e.Key == Key.T) { vm.ToggleFreeTransformCommand.Execute(null); e.Handled = true; }
         else if (ctrl && e.Key == Key.C) { vm.CopyCommand.Execute(null); e.Handled = true; }

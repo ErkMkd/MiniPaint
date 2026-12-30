@@ -9,6 +9,7 @@ using MiniPaint.App.Logging;
 using MiniPaint.Core.Document;
 using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Selection;
 using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Transform;
@@ -44,7 +45,7 @@ public enum TextEditAction
 /// <summary>
 /// Center viewport: checkerboard, composed image, zoom/pan, selection ants, free-transform handles.
 /// </summary>
-public sealed class ImageCanvas : Control
+public sealed partial class ImageCanvas : Control
 {
     public static readonly StyledProperty<DocumentWorkspace?> WorkspaceProperty =
         AvaloniaProperty.Register<ImageCanvas, DocumentWorkspace?>(nameof(Workspace));
@@ -83,13 +84,13 @@ public sealed class ImageCanvas : Control
     private bool _spaceDown;
     private bool _selecting;
     private bool _movingSelection;
-    private bool _movingLayer;
+    /// <summary>Move tool: the layer or group being dragged.</summary>
+    private MoveLayersCommand? _layerMove;
     private Point _lastPointer;
     private int _selStartX, _selStartY;
     private int _selMoveOriginX, _selMoveOriginY;
     private int _selMoveStartDocX, _selMoveStartDocY;
     private int _moveStartDocX, _moveStartDocY;
-    private int _layerStartOx, _layerStartOy;
     private DispatcherTimer? _antsTimer;
     private double _antsPhase;
 
@@ -142,8 +143,10 @@ public sealed class ImageCanvas : Control
     /// <summary>Text tool gesture in progress, from where (screen), and from the pointer to the text anchor then.</summary>
     private TextDrag _textDrag;
     private Point _textPress;
-    private Point _lastTextPointer;
     private Vector _textAnchorOffset;
+    private Point _textAnchorAtPress;
+    /// <summary>Text box being dragged out, in the document.</summary>
+    private Point _textBoxStart, _textBoxEnd;
 
     /// <summary>A drag shorter than this (screen pixels) is a click: text without a box.</summary>
     private const double TextBoxDragThreshold = 6;
@@ -176,6 +179,8 @@ public sealed class ImageCanvas : Control
     private ScaleInteraction? _scaleIx;
     private RotateInteraction? _rotateIx;
     private MoveInteraction? _moveIx;
+    /// <summary>Where Free Transform was pressed, in the document.</summary>
+    private Point _transformPress;
     private SelectionScaleInteraction? _selScaleIx;
     private TransformHandle _activeHandle = TransformHandle.None;
 
@@ -248,7 +253,7 @@ public sealed class ImageCanvas : Control
 
     static ImageCanvas()
     {
-        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty, ShapeTemplateProperty);
+        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty, ShapeTemplateProperty, ShowGuidesProperty);
         FocusableProperty.OverrideDefaultValue<ImageCanvas>(true);
     }
 
@@ -280,11 +285,19 @@ public sealed class ImageCanvas : Control
             CancelLasso();
             if (change.OldValue is DocumentWorkspace oldWs)
             {
-                oldWs.CommitTextEdit(); // another tab is shown
+                // Another tab is shown, or this one was closed: a layer still being dragged goes back.
+                if (_layerMove is not null)
+                {
+                    _layerMove.Undo();
+                    _layerMove = null;
+                    oldWs.InvalidateComposite();
+                }
+                oldWs.CommitTextEdit();
                 oldWs.Changed -= OnWorkspaceChanged;
             }
             _textDrag = TextDrag.None;
             _shapeDrag = ShapeDrag.None;
+            CancelGuideDrag();
             if (change.NewValue is DocumentWorkspace newWs)
             {
                 newWs.Changed += OnWorkspaceChanged;
@@ -296,6 +309,8 @@ public sealed class ImageCanvas : Control
         {
             CancelLasso();
             _shapeDrag = ShapeDrag.None;
+            EndLayerMove(Workspace);
+            CancelGuideDrag();
             // The brush draws its own outline instead of the system cursor.
             Cursor = Tool == CanvasTool.MaskBrush ? _hiddenCursor ??= new Cursor(StandardCursorType.None) : Cursor.Default;
         }
@@ -318,6 +333,13 @@ public sealed class ImageCanvas : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         var ws = Workspace;
+        if (_guideDrag is not null && e.Key == Key.Escape)
+        {
+            CancelGuideDrag();
+            e.Handled = true;
+            return;
+        }
+
         if (ws?.ActiveTextEdit is { } text)
         {
             // Keys that type a character are left alone: they come back as text input.
@@ -330,6 +352,7 @@ public sealed class ImageCanvas : Control
         {
             _shapeDrag = ShapeDrag.None;
             ws.CancelShapeEdit();
+            EndSnapping();
             e.Handled = true;
             return;
         }
@@ -405,6 +428,10 @@ public sealed class ImageCanvas : Control
             _spaceDown = true;
             e.Handled = true;
         }
+        else if (ws is not null && NudgeKey(ws, e))
+        {
+            e.Handled = true;
+        }
         base.OnKeyDown(e);
     }
 
@@ -436,8 +463,16 @@ public sealed class ImageCanvas : Control
         var ws = Workspace;
         if (ws is null) return;
 
+        if (_layerMove is not null)
+        {
+            e.Handled = true; // another button during a Move drag
+            return;
+        }
+
         var p = e.GetPosition(this);
         _lastPointer = p;
+        _guideDrag = null;
+        EndSnapping();
         UpdateCursorDoc(p);
 
         var props = e.GetCurrentPoint(this).Properties;
@@ -457,6 +492,13 @@ public sealed class ImageCanvas : Control
         if (ws.IsTransforming && ws.ActiveTransform is { } session)
         {
             BeginTransformInteraction(ws, session, p, e.KeyModifiers);
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
+        if (PressGuide(ws, p))
+        {
             e.Pointer.Capture(this);
             e.Handled = true;
             return;
@@ -597,21 +639,20 @@ public sealed class ImageCanvas : Control
             if (mode == SelectionCombineMode.Replace)
                 ws.Selection.Clear();
             _selecting = true;
-            _selStartX = _selCurX = docX;
-            _selStartY = _selCurY = docY;
+            (_selStartX, _selStartY) = (_selCurX, _selCurY) = MarqueeCorner(ws, p);
             e.Pointer.Capture(this);
             e.Handled = true;
             InvalidateVisual();
             return;
         }
 
-        if (Tool == CanvasTool.MoveLayer && ws.Document.ActiveLayer is { } layer)
+        if (Tool == CanvasTool.MoveLayer && ws.Document.ActiveNode is { } node)
         {
             var (docX, docY) = ws.ScreenToDocument(p.X, p.Y);
 
             // Selection present → lift selected pixels and drag them with the marquee
             // (a text or shape layer has no pixels of its own to lift: it moves whole).
-            if (ws.Selection.HasSelection && !layer.IsDrawn)
+            if (ws.Selection.HasSelection && node is Layer { IsDrawn: false } layer)
             {
                 if (!BeginFloatingSelection(ws, layer, docX, docY))
                 {
@@ -624,11 +665,9 @@ public sealed class ImageCanvas : Control
                 return;
             }
 
-            _movingLayer = true;
+            _layerMove = new MoveLayersCommand(node, "Move Layer");
             _moveStartDocX = docX;
             _moveStartDocY = docY;
-            _layerStartOx = layer.OffsetX;
-            _layerStartOy = layer.OffsetY;
             e.Pointer.Capture(this);
             e.Handled = true;
         }
@@ -808,6 +847,7 @@ public sealed class ImageCanvas : Control
         // Continuous doc coords for smoother transform
         double cdx = (p.X - ws.PanX) / ws.Zoom;
         double cdy = (p.Y - ws.PanY) / ws.Zoom;
+        _transformPress = new Point(cdx, cdy);
 
         double handleRadiusDoc = 6.0 / ws.Zoom;
         var hit = session.HitTest(cdx, cdy, handleRadiusDoc);
@@ -892,6 +932,13 @@ public sealed class ImageCanvas : Control
             return;
         }
 
+        if (_guideDrag is not null)
+        {
+            MoveGuide(ws, p);
+            e.Handled = true;
+            return;
+        }
+
         if (Tool == CanvasTool.MaskBrush)
         {
             _brushHover = p;
@@ -916,7 +963,7 @@ public sealed class ImageCanvas : Control
             return;
         }
 
-        if (ws.IsTransforming && ws.ActiveTransform is not null &&
+        if (ws.IsTransforming && ws.ActiveTransform is { } transform &&
             (_scaleIx is not null || _rotateIx is not null || _moveIx is not null))
         {
             double cdx = (p.X - ws.PanX) / ws.Zoom;
@@ -927,7 +974,7 @@ public sealed class ImageCanvas : Control
             if (_scaleIx is not null)
             {
                 // Alt live (Photoshop): opposite handle by default, center while Alt is held.
-                _scaleIx.Update(cdx, cdy, constrainProportions: shift, fromCenter: alt);
+                ScaleTransform(ws, transform, _scaleIx, new Point(cdx, cdy), shift, alt);
             }
             else if (_rotateIx is not null)
             {
@@ -935,7 +982,10 @@ public sealed class ImageCanvas : Control
             }
             else if (_moveIx is not null)
             {
-                _moveIx.Update(cdx, cdy, constrainAxis: shift);
+                Vector by = new Point(cdx, cdy) - _transformPress;
+                if (shift) by = OneDirection(by);
+                var to = _transformPress + SnapMove(ws, transform.Layer, by, AxesOf(by, shift));
+                _moveIx.Update(to.X, to.Y, constrainAxis: false);
             }
 
             try
@@ -989,19 +1039,25 @@ public sealed class ImageCanvas : Control
 
         if (_selecting || _objectDragging)
         {
-            (_selCurX, _selCurY) = ws.ScreenToDocument(p.X, p.Y);
+            (_selCurX, _selCurY) = _selecting ? MarqueeCorner(ws, p) : ws.ScreenToDocument(p.X, p.Y);
             InvalidateVisual();
             StatusChanged?.Invoke();
             e.Handled = true;
             return;
         }
 
-        if (_movingLayer && ws.Document.ActiveLayer is { } layer)
+        if (_layerMove is { } move)
         {
+            bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
             var (x, y) = ws.ScreenToDocument(p.X, p.Y);
-            layer.OffsetX = _layerStartOx + (x - _moveStartDocX);
-            layer.OffsetY = _layerStartOy + (y - _moveStartDocY);
-            ws.InvalidateComposite();
+            var by = new Vector(x - _moveStartDocX, y - _moveStartDocY);
+            if (shift) by = OneDirection(by);
+            by = SnapMove(ws, move.Node, by, AxesOf(by, shift));
+            if ((by.X, by.Y) != (move.Dx, move.Dy))
+            {
+                move.MoveTo((int)by.X, (int)by.Y);
+                ws.InvalidateComposite();
+            }
             InvalidateVisual();
             StatusChanged?.Invoke();
             e.Handled = true;
@@ -1025,7 +1081,10 @@ public sealed class ImageCanvas : Control
         }
         else if (Tool == CanvasTool.MoveLayer)
         {
-            Cursor = new Cursor(StandardCursorType.SizeAll);
+            var guide = _layerMove is null && _floatingPixels is null ? GuideUnder(ws, p) : null;
+            Cursor = new Cursor(guide is not { } g
+                ? StandardCursorType.SizeAll
+                : g.IsVertical ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth);
         }
         else if (Tool is CanvasTool.MagicWand or CanvasTool.ObjectSelect or CanvasTool.PolygonLasso)
         {
@@ -1064,6 +1123,7 @@ public sealed class ImageCanvas : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         var ws = Workspace;
+        ReleaseGuide(ws);
         EndMaskStroke(ws);
         ReleaseText(ws, e.GetPosition(this));
         ReleaseShape(ws, e.GetPosition(this));
@@ -1098,29 +1158,85 @@ public sealed class ImageCanvas : Control
         }
         _selBefore = null;
 
-        if (_movingLayer && ws?.Document.ActiveLayer is { } layer)
-        {
-            int endX = layer.OffsetX;
-            int endY = layer.OffsetY;
-            layer.OffsetX = _layerStartOx;
-            layer.OffsetY = _layerStartOy;
-            if (endX != _layerStartOx || endY != _layerStartOy)
-            {
-                ws.History.Execute(LayerPropertyCommand.Move(layer, endX, endY, ws.NotifyChanged));
-            }
-        }
+        EndLayerMove(ws);
 
         _panning = false;
         _selecting = false;
         _movingSelection = false;
-        _movingLayer = false;
         _scaleIx = null;
         _rotateIx = null;
         _moveIx = null;
         _selScaleIx = null;
         _activeHandle = TransformHandle.None;
+        EndSnapping();
         e.Pointer.Capture(null);
         base.OnPointerReleased(e);
+    }
+
+    /// <summary>The end of a Move drag: one undo step when something moved.</summary>
+    private void EndLayerMove(DocumentWorkspace? ws)
+    {
+        if (_layerMove is not { } move) return;
+        _layerMove = null;
+        if ((move.Dx, move.Dy) == (0, 0)) return;
+        move.Execute(); // Ctrl+Z during the drag may have put the layers elsewhere
+        ws?.History.Record(move);
+    }
+
+    /// <summary>
+    /// Drag a Free Transform handle. It lines up when the layer is straight; texts and shapes have their
+    /// own handles for that (here they are inside a slightly larger frame).
+    /// </summary>
+    private void ScaleTransform(
+        DocumentWorkspace ws, FreeTransformSession session, ScaleInteraction scale, Point to, bool shift, bool alt)
+    {
+        bool snaps = session.OriginalDrawing is null && Math.Abs(session.RotationDegrees % 180) < 1e-9;
+        if (snaps)
+        {
+            to = SnapPoint(ws, session.Layer, to, _activeHandle switch
+            {
+                TransformHandle.N or TransformHandle.S => SnapAxes.Y,
+                TransformHandle.E or TransformHandle.W => SnapAxes.X,
+                _ => SnapAxes.Both
+            });
+        }
+        // Alt live (Photoshop): opposite handle by default, center while Alt is held.
+        scale.Update(to.X, to.Y, constrainProportions: shift, fromCenter: alt);
+        if (!snaps) return;
+        var (x, y) = session.GetHandleDocPoint(_activeHandle);
+        var corners = session.GetCorners();
+        ShowLinesAt(
+            new DocBox(corners.Min(c => c.x), corners.Min(c => c.y), corners.Max(c => c.x), corners.Max(c => c.y)),
+            Math.Abs(x - to.X) < 0.5 ? x : null, Math.Abs(y - to.Y) < 0.5 ? y : null);
+    }
+
+    /// <summary>A corner of the marquee: on a guide or an edge of the page when near one.</summary>
+    private (int X, int Y) MarqueeCorner(DocumentWorkspace ws, Point p)
+    {
+        var at = SnapPoint(ws, null, ToDoc(ws, p), layers: false);
+        return ((int)Math.Floor(at.X), (int)Math.Floor(at.Y));
+    }
+
+    /// <summary>
+    /// Arrow keys with the Move tool, or on the active shape: 1 pixel, 10 with Shift. Not with selected
+    /// pixels: the Move tool moves those, not the layer.
+    /// </summary>
+    private bool NudgeKey(DocumentWorkspace ws, KeyEventArgs e)
+    {
+        int distance = e.KeyModifiers switch { KeyModifiers.None => 1, KeyModifiers.Shift => 10, _ => 0 };
+        var (dx, dy) = e.Key switch
+        {
+            Key.Left => (-distance, 0),
+            Key.Right => (distance, 0),
+            Key.Up => (0, -distance),
+            Key.Down => (0, distance),
+            _ => (0, 0)
+        };
+        if ((dx, dy) == (0, 0) || _layerMove is not null || _shapeDrag != ShapeDrag.None) return false;
+        bool moves = Tool == CanvasTool.MoveLayer
+            ? !ws.Selection.HasSelection || ws.Document.ActiveNode is not Layer { IsDrawn: false }
+            : ShapeWithHandles(ws) is not null;
+        return moves && ws.Nudge(dx, dy);
     }
 
     // --- Shape tool ---
@@ -1176,6 +1292,7 @@ public sealed class ImageCanvas : Control
                 Math.Max(Math.Abs(p.X - _shapePress.X), Math.Abs(p.Y - _shapePress.Y)) >= ShapeDragThreshold)
             {
                 var template = ShapeTemplate;
+                start = SnapPoint(ws, null, start);
                 _shapeAtPress = PlacedShape.StartAt(template.Kind, template.Style, start.X, start.Y);
                 _shapeHandle = PlacedShape.NewShapeHandle(template.Kind);
                 _shapeHandleOffset = default;
@@ -1186,13 +1303,23 @@ public sealed class ImageCanvas : Control
             switch (_shapeDrag)
             {
                 case ShapeDrag.Handle:
-                    var to = doc + _shapeHandleOffset;
-                    ws.UpdateShape(_shapeAtPress!.DragHandle(_shapeHandle, to.X, to.Y, constrain: shift));
+                    var to = SnapPoint(ws, ws.Document.ActiveLayer, doc + _shapeHandleOffset, _shapeAtPress!.AxesOf(_shapeHandle));
+                    var shape = _shapeAtPress.DragHandle(_shapeHandle, to.X, to.Y, constrain: shift);
+                    ws.UpdateShape(shape);
+                    // Shift can keep the corner away from where it would line up.
+                    if (ws.Document.ActiveLayer is { } dragged && DocBox.Of(dragged) is { } box)
+                    {
+                        ShowLinesAt(
+                            box,
+                            shape.Outline.Any(c => Math.Abs(c.X - to.X) <= 0.5) ? to.X : null,
+                            shape.Outline.Any(c => Math.Abs(c.Y - to.Y) <= 0.5) ? to.Y : null);
+                    }
                     break;
                 case ShapeDrag.Move:
-                    double dx = Math.Round(doc.X - start.X), dy = Math.Round(doc.Y - start.Y);
-                    if (shift) (dx, dy) = Math.Abs(dx) >= Math.Abs(dy) ? (dx, 0.0) : (0.0, dy);
-                    ws.UpdateShape(_shapeAtPress!.MovedBy(dx, dy));
+                    var by = new Vector(Nearest(doc.X - start.X), Nearest(doc.Y - start.Y));
+                    if (shift) by = OneDirection(by);
+                    by = SnapMove(ws, ws.Document.ActiveLayer!, by, AxesOf(by, shift));
+                    ws.UpdateShape(_shapeAtPress!.MovedBy(by.X, by.Y));
                     break;
                 case ShapeDrag.None:
                     Cursor = new Cursor(ShapeWithHandles(ws) is { } layer && ShapeHandleUnder(ws, layer, p) is not null
@@ -1266,7 +1393,7 @@ public sealed class ImageCanvas : Control
     /// </summary>
     private void PressText(DocumentWorkspace ws, Point p, PointerPressedEventArgs e)
     {
-        _textPress = _lastTextPointer = p;
+        _textPress = p;
         var doc = ToDoc(ws, p);
         bool wasEditing = false;
         if (ws.ActiveTextEdit is { } edit)
@@ -1274,7 +1401,8 @@ public sealed class ImageCanvas : Control
             if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
                 _textDrag = TextDrag.Move;
-                _textAnchorOffset = new Point(edit.AnchorX, edit.AnchorY) - doc;
+                _textAnchorAtPress = new Point(edit.AnchorX, edit.AnchorY);
+                _textAnchorOffset = _textAnchorAtPress - doc;
                 edit.EndStep();
                 return;
             }
@@ -1298,8 +1426,9 @@ public sealed class ImageCanvas : Control
             PlaceCaret(opened, doc, e);
             return;
         }
-        if (!wasEditing)
-            _textDrag = TextDrag.NewBox;
+        if (wasEditing) return;
+        _textDrag = TextDrag.NewBox;
+        _textBoxStart = _textBoxEnd = SnapPoint(ws, null, doc);
     }
 
     private void PlaceCaret(TextEditSession edit, Point doc, PointerPressedEventArgs e)
@@ -1327,7 +1456,7 @@ public sealed class ImageCanvas : Control
         switch (_textDrag)
         {
             case TextDrag.NewBox:
-                _lastTextPointer = p;
+                _textBoxEnd = SnapPoint(ws, null, doc);
                 InvalidateVisual();
                 break;
             case TextDrag.Select when edit is not null:
@@ -1336,10 +1465,15 @@ public sealed class ImageCanvas : Control
                 break;
             case TextDrag.Move when edit is not null:
                 var anchor = doc + _textAnchorOffset;
-                edit.MoveTo(Math.Round(anchor.X), Math.Round(anchor.Y));
+                var by = new Vector(Nearest(anchor.X - _textAnchorAtPress.X), Nearest(anchor.Y - _textAnchorAtPress.Y));
+                by = SnapMove(ws, edit.Layer, by);
+                edit.MoveTo(Nearest(_textAnchorAtPress.X + by.X), Nearest(_textAnchorAtPress.Y + by.Y));
+                InvalidateVisual();
                 break;
             case TextDrag.LeftEdge or TextDrag.RightEdge when edit is not null:
-                edit.DragEdge(_textDrag == TextDrag.RightEdge, Math.Round(doc.X), doc.Y);
+                var side = SnapPoint(ws, edit.Layer, doc, edit.Matrix.IsIdentity ? SnapAxes.X : SnapAxes.None);
+                edit.DragEdge(_textDrag == TextDrag.RightEdge, Math.Round(side.X), doc.Y);
+                InvalidateVisual();
                 break;
             default:
                 Cursor = new Cursor(edit is not null && EdgeUnder(ws, edit, p) is not null
@@ -1359,8 +1493,7 @@ public sealed class ImageCanvas : Control
 
         try
         {
-            var a = ToDoc(ws, _textPress);
-            var b = ToDoc(ws, p);
+            var (a, b) = (_textBoxStart, _textBoxEnd);
             if (Math.Abs(p.X - _textPress.X) >= TextBoxDragThreshold)
             {
                 double left = Math.Round(Math.Min(a.X, b.X));
@@ -1370,7 +1503,7 @@ public sealed class ImageCanvas : Control
             {
                 // The first line is centered on the click, like the text cursor.
                 float line = TextLayout.Create(new TextContent("", TextStyle)).Frame.Height;
-                ws.BeginNewText(TextStyle, Math.Round(a.X), Math.Round(a.Y - line / 2), 0);
+                ws.BeginNewText(TextStyle, Math.Round(a.X), Math.Round(ToDoc(ws, _textPress).Y - line / 2), 0);
             }
         }
         catch (Exception ex)
@@ -1500,7 +1633,9 @@ public sealed class ImageCanvas : Control
     /// <summary>Text box being dragged out.</summary>
     private void DrawNewTextBox(DrawingContext context)
     {
-        var box = new Rect(_textPress, _lastTextPointer).Normalize();
+        if (Workspace is not { } ws) return;
+        var box = new Rect(
+            ToScreen(ws, (_textBoxStart.X, _textBoxStart.Y)), ToScreen(ws, (_textBoxEnd.X, _textBoxEnd.Y))).Normalize();
         if (box.Width < TextBoxDragThreshold) return;
         context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), 1), box);
         context.DrawRectangle(null, new Pen(Brushes.DodgerBlue, 1) { DashStyle = new DashStyle([3, 3], 0) }, box);
@@ -1576,7 +1711,14 @@ public sealed class ImageCanvas : Control
         {
             _shapeDrag = ShapeDrag.None;
             Workspace?.EndShapeEdit();
+            EndSnapping();
         }
+        if (_layerMove is not null)
+        {
+            EndLayerMove(Workspace);
+            EndSnapping();
+        }
+        if (_guideDrag is not null) CancelGuideDrag();
         base.OnPointerCaptureLost(e);
     }
 
@@ -1620,6 +1762,7 @@ public sealed class ImageCanvas : Control
 
     private void UpdateCursorDoc(Point p)
     {
+        PointerPosition = p;
         if (Workspace is null) return;
         (CursorDocX, CursorDocY) = Workspace.ScreenToDocument(p.X, p.Y);
         StatusChanged?.Invoke();
@@ -1627,8 +1770,7 @@ public sealed class ImageCanvas : Control
 
     public override void Render(DrawingContext context)
     {
-        var bounds = Bounds;
-        context.FillRectangle(new SolidColorBrush(Color.FromRgb(0x2B, 0x2B, 0x2B)), bounds);
+        context.FillRectangle(new SolidColorBrush(Color.FromRgb(0x2B, 0x2B, 0x2B)), new Rect(Bounds.Size));
 
         var ws = Workspace;
         if (ws is null) return;
@@ -1653,6 +1795,8 @@ public sealed class ImageCanvas : Control
         if (_floatingBitmap is not null && _floatingPixels is not null && ws.Selection.HasSelection)
             DrawFloatingSelection(context, ws);
 
+        DrawGuides(context, ws);
+
         if (ws.IsTransforming && ws.ActiveTransform is { } session)
             DrawTransformOverlay(context, ws, session);
         else if (ws.IsEditingSelection && ws.ActiveSelectionEdit is { } edit)
@@ -1675,6 +1819,7 @@ public sealed class ImageCanvas : Control
 
         if (Tool == CanvasTool.MaskBrush && _brushHover is { } brushAt && !ws.IsTransforming)
             DrawBrushOutline(context, ws, brushAt);
+        DrawSnapLines(context, ws);
     }
 
     /// <summary>Brush size circle (black and white, visible on any image); a cross when it gets tiny.</summary>

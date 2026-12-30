@@ -4,6 +4,7 @@ using MiniPaint.Core.Composition;
 using MiniPaint.Core.Filters;
 using MiniPaint.Core.History;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Project;
 using MiniPaint.Core.Selection;
 using MiniPaint.Core.Shapes;
@@ -40,10 +41,12 @@ public sealed class DocumentWorkspace : IDisposable
 
     private ShapeEdit? _shapeEdit;
 
-    /// <summary>Style changes closer together than this are one undo step.</summary>
+    /// <summary>Style changes, or moves with the arrow keys, closer together than this are one undo step.</summary>
     private const int StyleStepMilliseconds = 1000;
     private LayerContentCommand? _lastStyleStep;
     private long _lastStyleTime;
+    private MoveLayersCommand? _lastNudge;
+    private long _lastNudgeTime;
 
     public PaintDocument Document { get; }
     public SelectionState Selection { get; } = new();
@@ -85,7 +88,9 @@ public sealed class DocumentWorkspace : IDisposable
     private void OnHistoryChanged()
     {
         // Selection-only steps leave pixels alone: no recomposite, document stays saved.
-        if (History.LastAffected is SelectionCommand)
+        if (History.LastAffected is GuidesCommand)
+            Document.IsDirty = true; // saved with the project, but not in the image
+        if (History.LastAffected is SelectionCommand or GuidesCommand)
             Changed?.Invoke();
         else
             NotifyChanged();
@@ -783,6 +788,73 @@ public sealed class DocumentWorkspace : IDisposable
         {
             if (!names.Contains($"{kind} {i}")) return $"{kind} {i}";
         }
+    }
+
+    // --- Guides, alignment, moves ---
+
+    /// <summary>Replace the guides, as one undo step (none when they are the same).</summary>
+    public void SetGuides(IEnumerable<Guide> guides, string name)
+    {
+        ArgumentNullException.ThrowIfNull(guides);
+        var list = guides.Distinct().ToList();
+        if (!list.ToHashSet().SetEquals(Document.Guides))
+            History.Execute(new GuidesCommand(Document, list, name));
+    }
+
+    /// <summary>
+    /// Line up the active layer or group with a side or the middle of the selection, or of the page when
+    /// nothing is selected. False when it shows nothing, or cannot be moved now.
+    /// </summary>
+    public bool Align(AlignEdge edge)
+    {
+        CommitTextEdit();
+        if (IsTransforming || Document.ActiveNode is not { } node || DocBox.Of(node) is not { } box) return false;
+        var to = Selection.HasSelection
+            ? new DocBox(Selection.X, Selection.Y, Selection.X + Selection.Width, Selection.Y + Selection.Height)
+            : new DocBox(0, 0, Document.Width, Document.Height);
+        double dx = edge switch
+        {
+            AlignEdge.Left => to.Left - box.Left,
+            AlignEdge.CenterX => to.CenterX - box.CenterX,
+            AlignEdge.Right => to.Right - box.Right,
+            _ => 0
+        };
+        double dy = edge switch
+        {
+            AlignEdge.Top => to.Top - box.Top,
+            AlignEdge.CenterY => to.CenterY - box.CenterY,
+            AlignEdge.Bottom => to.Bottom - box.Bottom,
+            _ => 0
+        };
+        var move = new MoveLayersCommand(node, "Align");
+        move.MoveTo((int)Math.Floor(dx + 0.5), (int)Math.Floor(dy + 0.5));
+        if ((move.Dx, move.Dy) != (0, 0))
+            History.Record(move);
+        return true;
+    }
+
+    /// <summary>
+    /// Move the active layer or group by a few pixels (arrow keys). Quick successive moves are one undo step.
+    /// </summary>
+    public bool Nudge(int dx, int dy)
+    {
+        CommitTextEdit();
+        if (IsTransforming || IsEditingSelection || Document.ActiveNode is not { } node) return false;
+        long now = Environment.TickCount64;
+        if (_lastNudge is { } last && ReferenceEquals(History.Latest, last) && ReferenceEquals(last.Node, node) &&
+            !History.CanRedo && now - _lastNudgeTime < StyleStepMilliseconds)
+        {
+            last.MoveTo(last.Dx + dx, last.Dy + dy);
+            NotifyChanged();
+        }
+        else
+        {
+            _lastNudge = new MoveLayersCommand(node, "Move Layer");
+            _lastNudge.MoveTo(dx, dy);
+            History.Record(_lastNudge);
+        }
+        _lastNudgeTime = now;
+        return true;
     }
 
     /// <summary>Layer → Rasterize Layer: the active text or shape layer becomes ordinary pixels.</summary>

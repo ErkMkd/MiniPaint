@@ -1,5 +1,6 @@
 using MiniPaint.Core.Document;
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Shapes;
@@ -38,6 +39,14 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
 
     /// <summary>Ends of a line, or corners then sides of a rectangle, in the document.</summary>
     public IEnumerable<(double X, double Y)> Handles => HandlePlaces.Select(h => At(h.U, h.V));
+
+    /// <summary>The directions in which a dragged handle can line up: a side only moves across itself.</summary>
+    public SnapAxes AxesOf(int handle)
+    {
+        var (u, v) = HandlePlaces[handle];
+        if (u != 0.5 && v != 0.5) return SnapAxes.Both;
+        return !Matrix.IsIdentity ? SnapAxes.None : u == 0.5 ? SnapAxes.Y : SnapAxes.X;
+    }
 
     /// <summary>Ends of the line, or corners of the rectangle, in order around it.</summary>
     public (double X, double Y)[] Outline => Content.IsLine

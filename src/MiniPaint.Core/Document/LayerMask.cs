@@ -112,6 +112,10 @@ public static class LayerMask
         }
     }
 
+    /// <summary>The smallest rectangle around what the mask shows, even faintly. Null when it hides everything.</summary>
+    internal static (int X, int Y, int Width, int Height)? ShownArea(byte[] mask, int width, int height) =>
+        PixelOps.TryGetBounds(mask, 0, 1, width, height, out int x, out int y, out int w, out int h) ? (x, y, w, h) : null;
+
     internal static void ThrowIfWrongSize(byte[]? mask, int width, int height)
     {
         if (mask is not null && mask.Length != width * height)

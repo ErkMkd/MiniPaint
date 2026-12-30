@@ -3,6 +3,7 @@
         xmlns:vm="using:MiniPaint.App.ViewModels"
         xmlns:ctrl="using:MiniPaint.App.Controls"
         xmlns:views="using:MiniPaint.App.Views"
+        xmlns:layout="using:MiniPaint.Core.Layout"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
@@ -69,8 +70,18 @@
         <MenuItem Header="_Resize All Images..." Command="{Binding ResizeAllCommand}" />
       </MenuItem>
       <MenuItem Header="_View">
-        <MenuItem Header="_Fit to Window" Command="{Binding FitToWindowCommand}" InputGesture="Ctrl+0" />
-        <MenuItem Header="_Actual Pixels (100%)" Command="{Binding Zoom100Command}" InputGesture="Ctrl+1" />
+        <MenuItem Header="_Fit to Window" Command="{Binding FitToWindowCommand}" InputGesture="Ctrl+D0" />
+        <MenuItem Header="_Actual Pixels (100%)" Command="{Binding Zoom100Command}" InputGesture="Ctrl+D1" />
+        <Separator />
+        <MenuItem Header="_Rulers" ToggleType="CheckBox" IsChecked="{Binding ShowRulers, Mode=TwoWay}" InputGesture="Ctrl+R"
+                  ToolTip.Tip="Drag from a ruler onto the page to make a guide" />
+        <MenuItem Header="_Guides" ToggleType="CheckBox" IsChecked="{Binding ShowGuides, Mode=TwoWay}" InputGesture="Ctrl+H"
+                  ToolTip.Tip="Hidden guides do not attract anything" />
+        <MenuItem Header="_Snap" ToggleType="CheckBox" IsChecked="{Binding SnapEnabled, Mode=TwoWay}"
+                  ToolTip.Tip="What you drag lines up with the guides, the page and the other layers" />
+        <MenuItem Header="Guide _Layout..." Command="{Binding GuideLayoutCommand}"
+                  ToolTip.Tip="Guides for the margins and columns of the page" />
+        <MenuItem Header="_Clear Guides" Command="{Binding ClearGuidesCommand}" />
         <Separator />
         <MenuItem Header="Font _Viewer..." Command="{Binding FontViewerCommand}"
                   ToolTip.Tip="Browse the installed fonts on your own text and choose one for the Text tool" />
@@ -87,6 +98,15 @@
         <Separator />
         <MenuItem Header="Move _Up" Command="{Binding MoveLayerUpCommand}" />
         <MenuItem Header="Move Do_wn" Command="{Binding MoveLayerDownCommand}" />
+        <MenuItem Header="Al_ign" ToolTip.Tip="Lines up the active layer or group with the page, or with the selection when there is one">
+          <MenuItem Header="_Left" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.Left}" />
+          <MenuItem Header="_Center" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.CenterX}" />
+          <MenuItem Header="_Right" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.Right}" />
+          <Separator />
+          <MenuItem Header="_Top" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.Top}" />
+          <MenuItem Header="_Middle" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.CenterY}" />
+          <MenuItem Header="_Bottom" Command="{Binding AlignCommand}" CommandParameter="{x:Static layout:AlignEdge.Bottom}" />
+        </MenuItem>
         <Separator />
         <MenuItem Header="Add Layer _Mask" Command="{Binding AddLayerMaskCommand}"
                   ToolTip.Tip="Shows everything, or only the selection when there is one" />
@@ -173,7 +193,7 @@
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/selection-edit.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
-          <Button ToolTip.Tip="Move (M) — moves selection pixels when a selection exists; otherwise moves the layer"
+          <Button ToolTip.Tip="Move (M) — moves selection pixels when a selection exists; otherwise moves the layer or group · arrow keys: 1 pixel (Shift: 10) · Shift+drag: one direction · also moves guides"
                   Command="{Binding SetToolMoveCommand}"
                   Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=MoveLayer}"
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
@@ -351,8 +371,56 @@
                 IsVisible="{Binding ShowShapeOptions}">
           <views:ShapeOptionsBar x:Name="ShapeBar" DataContext="{Binding ShapeOptions}" />
         </Border>
-        <Border Background="#1E1E1E">
-          <ctrl:ImageCanvas x:Name="Canvas"
+        <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
+                IsVisible="{Binding ShowMoveOptions}">
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <StackPanel.Styles>
+              <Style Selector="Button">
+                <Setter Property="Width" Value="34" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Command" Value="{Binding AlignCommand}" />
+              </Style>
+              <Style Selector="Path">
+                <Setter Property="Fill" Value="#DDD" />
+                <Setter Property="Width" Value="14" />
+                <Setter Property="Height" Value="14" />
+              </Style>
+            </StackPanel.Styles>
+            <TextBlock Text="Align" VerticalAlignment="Center" FontSize="11" Foreground="#AAA" Margin="0,0,4,0"
+                       ToolTip.Tip="With the page, or with the selection when there is one" />
+            <Button CommandParameter="{x:Static layout:AlignEdge.Left}" ToolTip.Tip="Align left (on the page, or on the selection)">
+              <Path Data="M0,0 H1.5 V14 H0 Z M3,2 H14 V6 H3 Z M3,8 H10 V12 H3 Z" />
+            </Button>
+            <Button CommandParameter="{x:Static layout:AlignEdge.CenterX}" ToolTip.Tip="Center across (on the page, or on the selection)">
+              <Path Data="M6.25,0 H7.75 V2 H13 V6 H7.75 V8 H11 V12 H7.75 V14 H6.25 V12 H3 V8 H6.25 V6 H1 V2 H6.25 Z" />
+            </Button>
+            <Button CommandParameter="{x:Static layout:AlignEdge.Right}" ToolTip.Tip="Align right (on the page, or on the selection)">
+              <Path Data="M12.5,0 H14 V14 H12.5 Z M0,2 H11 V6 H0 Z M4,8 H11 V12 H4 Z" />
+            </Button>
+            <Button CommandParameter="{x:Static layout:AlignEdge.Top}" ToolTip.Tip="Align top (on the page, or on the selection)" Margin="10,0,0,0">
+              <Path Data="M0,0 H14 V1.5 H0 Z M2,3 H6 V14 H2 Z M8,3 H12 V10 H8 Z" />
+            </Button>
+            <Button CommandParameter="{x:Static layout:AlignEdge.CenterY}" ToolTip.Tip="Center down (on the page, or on the selection)">
+              <Path Data="M0,6.25 H2 V1 H6 V6.25 H8 V3 H12 V6.25 H14 V7.75 H12 V11 H8 V7.75 H6 V13 H2 V7.75 H0 Z" />
+            </Button>
+            <Button CommandParameter="{x:Static layout:AlignEdge.Bottom}" ToolTip.Tip="Align bottom (on the page, or on the selection)">
+              <Path Data="M0,12.5 H14 V14 H0 Z M2,0 H6 V11 H2 Z M8,4 H12 V11 H8 Z" />
+            </Button>
+          </StackPanel>
+        </Border>
+        <Grid RowDefinitions="Auto,*" ColumnDefinitions="Auto,*" Background="#1E1E1E">
+          <Border Background="#2D2D30" IsVisible="{Binding ShowRulers}" />
+          <ctrl:Ruler Grid.Column="1" Canvas="{Binding #Canvas}" IsVisible="{Binding ShowRulers}"
+                      ToolTip.Tip="Drag down onto the page to make a guide" />
+          <ctrl:Ruler Grid.Row="1" Canvas="{Binding #Canvas}" IsVertical="True" IsVisible="{Binding ShowRulers}"
+                      ToolTip.Tip="Drag right onto the page to make a guide" />
+          <ctrl:ImageCanvas x:Name="Canvas" Grid.Row="1" Grid.Column="1"
+                            ShowGuides="{Binding ShowGuides, Mode=TwoWay}"
+                            SnapEnabled="{Binding SnapEnabled}"
                             Workspace="{Binding ActiveWorkspace}"
                             Tool="{Binding CurrentTool}"
                             SelectionMode="{Binding SelectionMode}"
@@ -361,7 +429,7 @@
                             MaskBrush="{Binding MaskBrushOptions}"
                             TextStyle="{Binding TextStyle}"
                             ShapeTemplate="{Binding ShapeTemplate}" />
-        </Border>
+        </Grid>
       </DockPanel>
 
       <!-- Layers panel -->

@@ -242,34 +242,54 @@ public static class PixelOps
     public static bool TryGetOpaqueBounds(PixelBuffer buffer, out int x, out int y, out int width, out int height)
     {
         ArgumentNullException.ThrowIfNull(buffer);
+        return TryGetBounds(buffer.PixelsReadOnly, 3, 4, buffer.Width, buffer.Height, out x, out y, out width, out height);
+    }
+
+    /// <summary>
+    /// Bounds of the values above 0 in a grid stored row by row: value i is at <paramref name="first"/> +
+    /// i × <paramref name="step"/>. Searches from the sides inward, so a full grid is quick.
+    /// </summary>
+    internal static bool TryGetBounds(
+        ReadOnlySpan<byte> values, int first, int step, int gridWidth, int gridHeight,
+        out int x, out int y, out int width, out int height)
+    {
         x = y = width = height = 0;
-
-        var px = buffer.PixelsReadOnly;
-        int minX = buffer.Width;
-        int minY = buffer.Height;
-        int maxX = -1;
-        int maxY = -1;
-
-        for (int row = 0; row < buffer.Height; row++)
+        int minX = gridWidth, maxX = -1, minY = -1, maxY = -1;
+        for (int row = 0; row < gridHeight && minY < 0; row++)
         {
-            int rowOff = row * buffer.Width * 4;
-            for (int col = 0; col < buffer.Width; col++)
+            if (FirstIn(values, row, 0, gridWidth) >= 0) minY = row;
+        }
+        if (minY < 0) return false;
+        for (int row = gridHeight - 1; maxY < 0; row--)
+        {
+            if (FirstIn(values, row, 0, gridWidth) >= 0) maxY = row;
+        }
+        for (int row = minY; row <= maxY; row++)
+        {
+            int left = FirstIn(values, row, 0, minX);
+            if (left >= 0) minX = left;
+            int start = first + row * gridWidth * step;
+            for (int col = gridWidth - 1; col > maxX; col--)
             {
-                if (px[rowOff + col * 4 + 3] == 0) continue;
-                if (col < minX) minX = col;
-                if (col > maxX) maxX = col;
-                if (row < minY) minY = row;
-                if (row > maxY) maxY = row;
+                if (values[start + col * step] != 0) maxX = col;
             }
         }
-
-        if (maxX < 0) return false;
 
         x = minX;
         y = minY;
         width = maxX - minX + 1;
         height = maxY - minY + 1;
         return true;
+
+        int FirstIn(ReadOnlySpan<byte> v, int row, int from, int to)
+        {
+            int start = first + row * gridWidth * step;
+            for (int col = from; col < to; col++)
+            {
+                if (v[start + col * step] != 0) return col;
+            }
+            return -1;
+        }
     }
 
     /// <summary>

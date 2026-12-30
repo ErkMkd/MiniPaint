@@ -1,0 +1,43 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:MiniPaint.App.ViewModels"
+        x:Class="MiniPaint.App.Views.GuideLayoutWindow"
+        x:DataType="vm:GuideLayoutViewModel"
+        Width="380" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="#2D2D30"
+        Foreground="#DDDDDD"
+        Title="Guide Layout">
+
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+      <Button Content="OK" Width="88" IsDefault="True" IsEnabled="{Binding CanApply}" Click="OnOkClick" />
+      <Button Content="Cancel" Width="88" IsCancel="True" Click="OnCancelClick" />
+    </StackPanel>
+
+    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="10">
+      <TextBlock Text="Left and right margins" VerticalAlignment="Center" />
+      <NumericUpDown x:Name="SideBox" Grid.Column="1" Minimum="0" Maximum="16384" Increment="1" FormatString="0.##"
+                     Value="{Binding SideMargin}" />
+      <TextBlock Grid.Column="2" Text="{Binding UnitName}" Foreground="#888" VerticalAlignment="Center" />
+
+      <TextBlock Grid.Row="1" Text="Top and bottom margins" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="16384" Increment="1" FormatString="0.##"
+                     Value="{Binding TopMargin}" />
+      <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding UnitName}" Foreground="#888" VerticalAlignment="Center" />
+
+      <TextBlock Grid.Row="2" Text="Columns" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="1" Maximum="24" Increment="1" FormatString="0"
+                     Value="{Binding Columns}" />
+
+      <TextBlock Grid.Row="3" Text="Space between columns" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="16384" Increment="1" FormatString="0.##"
+                     IsEnabled="{Binding HasGap}" Value="{Binding Gap}" />
+      <TextBlock Grid.Row="3" Grid.Column="2" Text="{Binding UnitName}" Foreground="#888" VerticalAlignment="Center" />
+
+      <CheckBox Grid.Row="4" Grid.ColumnSpan="3" Content="Replace the current guides" IsChecked="{Binding ReplaceGuides}" />
+      <TextBlock Grid.Row="5" Grid.ColumnSpan="3" Text="{Binding ResultText}" Foreground="#888" FontSize="11" />
+    </Grid>
+  </DockPanel>
+</Window>

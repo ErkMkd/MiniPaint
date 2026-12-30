@@ -1,4 +1,5 @@
 using MiniPaint.Core.Imaging;
+using MiniPaint.Core.Layout;
 using MiniPaint.Core.Typography;
 
 namespace MiniPaint.Core.Document;
@@ -33,6 +34,11 @@ public static class DocumentResize
         }
 
         document.SetSize(newWidth, newHeight);
+        // Guides stay on what they were on; those now outside the page are gone.
+        document.Guides = document.Guides
+            .Select(g => g with { Position = g.Position + (g.IsVertical ? dx : dy) })
+            .Where(g => g.Position >= 0 && g.Position <= (g.IsVertical ? newWidth : newHeight))
+            .ToList();
     }
 
     public static void ResizeImage(PaintDocument document, int newWidth, int newHeight)
@@ -65,6 +71,10 @@ public static class DocumentResize
                 layer.TransformDrawing(drawing, anchorX * sx, anchorY * sy, TextMatrix.Scale(sx, sy));
         }
 
+        document.Guides = document.Guides
+            .Select(g => g with { Position = (int)Math.Round(g.Position * (g.IsVertical ? sx : sy)) })
+            .Distinct()
+            .ToList();
         document.SetSize(newWidth, newHeight);
     }
 }
