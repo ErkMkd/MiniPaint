@@ -640,6 +640,7 @@ public sealed class DocumentWorkspace : IDisposable
         long now = Environment.TickCount64;
         var step = History.Latest as LayerContentCommand;
         bool extend = step is not null && ReferenceEquals(step, _lastStyleStep) && ReferenceEquals(step.Layer, layer) &&
+                      step.Name == name &&
                       !History.CanRedo && now - _lastStyleTime < StyleStepMilliseconds;
         var before = extend ? null : LayerContent.Capture(layer);
         try
@@ -667,13 +668,16 @@ public sealed class DocumentWorkspace : IDisposable
 
     // --- Shape layers ---
 
-    /// <summary>The topmost visible shape layer painted at a document point, or within <paramref name="tolerance"/> of it.</summary>
-    public Layer? ShapeLayerAt(double docX, double docY, double tolerance)
+    /// <summary>
+    /// The topmost visible shape layer painted at a document point, or within <paramref name="tolerance"/> of it.
+    /// </summary>
+    /// <param name="photos">Look for photos instead of plain shapes.</param>
+    public Layer? ShapeLayerAt(double docX, double docY, double tolerance, bool photos = false)
     {
         for (int i = Document.Layers.Count - 1; i >= 0; i--)
         {
             var layer = Document.Layers[i];
-            if (IsShown(layer) && PlacedShape.Of(layer)?.IsHit(docX, docY, tolerance) == true)
+            if (layer.IsPhoto == photos && IsShown(layer) && PlacedShape.Of(layer)?.IsHit(docX, docY, tolerance) == true)
                 return layer;
         }
         return null;
@@ -702,7 +706,7 @@ public sealed class DocumentWorkspace : IDisposable
         if (IsEditingSelection)
             CommitSelectionEdit();
 
-        var layer = new Layer(NextShapeName(shape.Content.Kind), 1, 1);
+        var layer = new Layer(NextName(shape.Content.Kind.ToString()), 1, 1);
         layer.SetShape(shape);
         Reveal(Document.ActiveNode);
         bool dirty = Document.IsDirty;
@@ -739,8 +743,15 @@ public sealed class DocumentWorkspace : IDisposable
     public void EndShapeEdit()
     {
         if (_shapeEdit is not { } edit) return;
-        var shape = edit.Layer.Shape!;
-        if (shape.Content.IsEmpty || edit.Before?.Shows(edit.Layer) == true)
+        if (edit.Before?.Shows(edit.Layer) == true)
+        {
+            // Only a click, or back where it was: nothing to draw again.
+            _shapeEdit = null;
+            Document.IsDirty = edit.WasDirty;
+            Changed?.Invoke();
+            return;
+        }
+        if (edit.Layer.Shape!.Content.IsEmpty)
         {
             CancelShapeEdit();
             return;
@@ -774,14 +785,26 @@ public sealed class DocumentWorkspace : IDisposable
     {
         ArgumentNullException.ThrowIfNull(layer);
         ArgumentNullException.ThrowIfNull(style);
+        ChangeShape(layer, "Shape Style", s => s with { Content = s.Content with { Style = style.Sanitized() } });
+    }
+
+    /// <summary>
+    /// Change a shape layer at once, as one undo step; quick successive changes of the same
+    /// <paramref name="name"/> (a slider being dragged) count as one.
+    /// </summary>
+    public void ChangeShape(Layer layer, string name, Func<PlacedShape, PlacedShape> change)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        ArgumentNullException.ThrowIfNull(change);
         EndShapeEdit();
-        style = style.Sanitized();
-        if (PlacedShape.Of(layer) is not { } shape || shape.Content.Style == style || IsTransforming) return;
-        Restyle(layer, "Shape Style", () => layer.SetShape(shape with { Content = shape.Content with { Style = style } }));
+        if (PlacedShape.Of(layer) is not { } shape || IsTransforming) return;
+        var changed = change(shape);
+        if (changed != shape)
+            Restyle(layer, name, () => layer.SetShape(changed));
     }
 
     /// <summary>"Line 1", "Rectangle 2": the first number not in use.</summary>
-    private string NextShapeName(ShapeKind kind)
+    private string NextName(string kind)
     {
         var names = Document.AllNodes.Select(n => n.Name).ToHashSet();
         for (int i = 1; ; i++)
@@ -789,6 +812,61 @@ public sealed class DocumentWorkspace : IDisposable
             if (!names.Contains($"{kind} {i}")) return $"{kind} {i}";
         }
     }
+
+    // --- Photos (shape layers filled with an image) ---
+
+    /// <summary>
+    /// Put a photo in the middle of the page, on a new layer above the active one: whole, at its own size,
+    /// or smaller when it would go past half the page. Null during a transform.
+    /// </summary>
+    public Layer? PlacePhoto(Photo photo, string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(photo);
+        CommitTextEdit();
+        if (IsTransforming) return null;
+        if (IsEditingSelection)
+            CommitSelectionEdit();
+
+        double scale = Math.Min(1, Math.Min(Document.Width / 2.0 / photo.Width, Document.Height / 2.0 / photo.Height));
+        double width = Math.Max(1, Math.Round(photo.Width * scale)), height = Math.Max(1, Math.Round(photo.Height * scale));
+        var style = new ShapeStyle { StrokeWidth = (float)(Document.Dpi / PrintSize.PointsPerInch) }; // 1 point, once the outline is on
+        var frame = new ShapeContent(ShapeKind.Rectangle, width, height, style.Sanitized()) { Photo = new PhotoFill(photo) };
+        var layer = new Layer(string.IsNullOrWhiteSpace(name) ? NextName("Photo") : name, 1, 1);
+        try
+        {
+            layer.SetShape(new PlacedShape(
+                frame, Math.Floor((Document.Width - width) / 2), Math.Floor((Document.Height - height) / 2), TextMatrix.Identity));
+        }
+        catch
+        {
+            layer.Dispose();
+            throw;
+        }
+        Reveal(Document.ActiveNode);
+        AddAtActive(layer, "Place Photo");
+        return layer;
+    }
+
+    /// <summary>Another photo in the frame of a photo layer: as much of it as fits.</summary>
+    public void ReplacePhoto(Layer layer, Photo photo)
+    {
+        ArgumentNullException.ThrowIfNull(photo);
+        ChangeShape(layer, "Replace Photo", s => s with { Content = s.Content with { Photo = new PhotoFill(photo) } });
+    }
+
+    /// <summary>Change how the photo of a photo layer sits in its frame.</summary>
+    public void SetPhotoFill(Layer layer, Func<PhotoFill, PhotoFill> change) => ChangeShape(layer, "Reframe Photo", s =>
+        s.Content.Photo is { } photo ? s with { Content = s.Content with { Photo = change(photo).Sanitized() } } : s);
+
+    /// <summary>Give the frame of a photo layer another form, or show the photo whole again.</summary>
+    public void SetPhotoFrame(Layer layer, PhotoFrame frame) => ChangeShape(layer, "Photo Frame", s =>
+        s.Content.Photo is not { } fill ? s : frame switch
+        {
+            PhotoFrame.Square => s.WithProportions(ShapeKind.Rectangle, 1),
+            PhotoFrame.Circle => s.WithProportions(ShapeKind.Ellipse, 1),
+            _ => (s with { Content = s.Content with { Photo = new PhotoFill(fill.Photo) } })
+                .WithProportions(ShapeKind.Rectangle, (double)fill.Photo.Width / fill.Photo.Height)
+        });
 
     // --- Guides, alignment, moves ---
 

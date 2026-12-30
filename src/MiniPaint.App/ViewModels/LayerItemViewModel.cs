@@ -26,6 +26,8 @@ public partial class LayerItemViewModel : ViewModelBase
     [ObservableProperty] public partial bool IsText { get; set; }
     [ObservableProperty] public partial bool IsLine { get; set; }
     [ObservableProperty] public partial bool IsRectangle { get; set; }
+    [ObservableProperty] public partial bool IsEllipse { get; set; }
+    [ObservableProperty] public partial bool IsPhoto { get; set; }
     [ObservableProperty] public partial bool IsExpanded { get; set; }
 
     public string BlendModeLabel => BlendModeNames.ToLabel(BlendMode);
@@ -57,7 +59,9 @@ public partial class LayerItemViewModel : ViewModelBase
         HasFilters = Node.Filters.Count > 0;
         IsText = Node is Layer { IsText: true };
         IsLine = Node is Layer { Shape.Content.Kind: ShapeKind.Line };
-        IsRectangle = Node is Layer { Shape.Content.Kind: ShapeKind.Rectangle };
+        IsPhoto = Node is Layer { IsPhoto: true };
+        IsRectangle = !IsPhoto && Node is Layer { Shape.Content.Kind: ShapeKind.Rectangle };
+        IsEllipse = !IsPhoto && Node is Layer { Shape.Content.Kind: ShapeKind.Ellipse };
         IsExpanded = Node is LayerGroup { IsExpanded: true };
         OnPropertyChanged(nameof(BlendModeLabel));
     }

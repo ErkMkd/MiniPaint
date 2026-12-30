@@ -4,6 +4,7 @@
         xmlns:ctrl="using:MiniPaint.App.Controls"
         xmlns:views="using:MiniPaint.App.Views"
         xmlns:layout="using:MiniPaint.Core.Layout"
+        xmlns:shapes="using:MiniPaint.Core.Shapes"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
@@ -27,6 +28,8 @@
       <MenuItem Header="_File">
         <MenuItem Header="_New..." Command="{Binding NewDocumentCommand}" InputGesture="Ctrl+N" />
         <MenuItem Header="_Open..." Command="{Binding OpenCommand}" InputGesture="Ctrl+O" />
+        <MenuItem Header="P_lace Photo..." Command="{Binding PlacePhotoCommand}"
+                  ToolTip.Tip="Add a photo to the page, on its own layer: crop it, make it round, zoom in it with the Photo tool" />
         <Separator />
         <MenuItem Header="_Save Project..." Command="{Binding SaveProjectCommand}" InputGesture="Ctrl+S" />
         <MenuItem Header="_Export PNG..." Command="{Binding ExportPngCommand}" InputGesture="Ctrl+Shift+E" />
@@ -211,11 +214,17 @@
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/text.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
-          <Button ToolTip.Tip="Shape (U) — drag to draw a line or rectangle · Shift: straight line, square · click a shape to change it · Ctrl+drag moves it"
+          <Button ToolTip.Tip="Shape (U) — drag to draw a line, rectangle or ellipse · Shift: straight line, square, circle · click a shape to change it · Ctrl+drag moves it"
                   Command="{Binding SetToolShapeCommand}"
                   Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=Shape}"
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/shape.png" Width="28" Height="28" Stretch="Uniform" />
+          </Button>
+          <Button ToolTip.Tip="Photo (K) — place a photo on the page and crop it: round, square, any size · drag it to move it, its handles to resize it"
+                  Command="{Binding SetToolPhotoCommand}"
+                  Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=Photo}"
+                  HorizontalAlignment="Stretch" Height="44" Padding="6">
+            <Image Source="/Assets/Icons/photo.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
           <Button ToolTip.Tip="Pan (H / Space+drag)"
                   Command="{Binding SetToolPanCommand}"
@@ -370,6 +379,41 @@
         <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
                 IsVisible="{Binding ShowShapeOptions}">
           <views:ShapeOptionsBar x:Name="ShapeBar" DataContext="{Binding ShapeOptions}" />
+        </Border>
+        <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
+                IsVisible="{Binding ShowPhotoOptions}">
+          <!-- Disabled rather than hidden without a photo: the bar keeps its height, so the page does not move under a drag. -->
+          <WrapPanel ItemSpacing="8" LineSpacing="4">
+            <WrapPanel.Styles>
+              <Style Selector="Button">
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+              </Style>
+            </WrapPanel.Styles>
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <Button Content="Place Photo..." Command="{Binding PlacePhotoCommand}" ToolTip.Tip="Add a photo to the page, on its own layer" />
+              <Button Content="Replace..." Command="{Binding ReplacePhotoCommand}" IsEnabled="{Binding HasActivePhoto}"
+                      ToolTip.Tip="Another photo in the same frame" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="2" IsEnabled="{Binding HasActivePhoto}">
+              <TextBlock Text="Frame" VerticalAlignment="Center" FontSize="11" Foreground="#AAA" Margin="0,0,4,0" />
+              <Button Content="Whole" Command="{Binding FramePhotoCommand}" CommandParameter="{x:Static shapes:PhotoFrame.Whole}"
+                      ToolTip.Tip="A rectangle with the proportions of the photo, which shows whole" />
+              <Button Content="Square" Command="{Binding FramePhotoCommand}" CommandParameter="{x:Static shapes:PhotoFrame.Square}" />
+              <Button Content="Circle" Command="{Binding FramePhotoCommand}" CommandParameter="{x:Static shapes:PhotoFrame.Circle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6" IsEnabled="{Binding HasActivePhoto}">
+              <TextBlock Text="Zoom" VerticalAlignment="Center" FontSize="11" Foreground="#AAA" />
+              <Slider Width="140" Minimum="0" Maximum="100" VerticalAlignment="Center" Focusable="False"
+                      ToolTip.Tip="Size of the photo inside its frame; then drag the round handle in its middle to choose what shows"
+                      Value="{Binding PhotoZoomPosition, Mode=TwoWay}" />
+              <TextBlock Text="{Binding PhotoZoomText}" VerticalAlignment="Center" FontSize="11" Foreground="#CCC" MinWidth="38" />
+            </StackPanel>
+            <views:ShapeOptionsBar x:Name="PhotoBar" DataContext="{Binding PhotoOptions}"
+                                   IsEnabled="{Binding $parent[Window].((vm:MainViewModel)DataContext).HasActivePhoto}" />
+          </WrapPanel>
         </Border>
         <Border DockPanel.Dock="Top" Background="#2D2D30" Padding="8,4"
                 IsVisible="{Binding ShowMoveOptions}">
@@ -529,6 +573,12 @@
                       <Path DockPanel.Dock="Left" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center"
                             Data="M1,1 H11 V10 H1 Z" Stroke="#9CDCFE" StrokeThickness="1.5" Width="12" Height="11"
                             ToolTip.Tip="Rectangle — click it with the Shape tool (U) to change it" />
+                      <Ellipse DockPanel.Dock="Left" IsVisible="{Binding IsEllipse}" VerticalAlignment="Center"
+                               Stroke="#9CDCFE" StrokeThickness="1.5" Width="12" Height="11"
+                               ToolTip.Tip="Ellipse — click it with the Shape tool (U) to change it" />
+                      <Path DockPanel.Dock="Left" IsVisible="{Binding IsPhoto}" VerticalAlignment="Center"
+                            Data="M1,1 H13 V11 H1 Z M2,10 L5.5,5 L8,8 L9.5,6.5 L12.5,10 M10,3.5 h0.5" Stroke="#9CDCFE" StrokeThickness="1.3" Width="14" Height="12"
+                            ToolTip.Tip="Photo — click it with the Photo tool (K) to crop it" />
                       <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </DockPanel>
                     <TextBlock Text="{Binding BlendModeLabel}" Foreground="#777" FontSize="10" />

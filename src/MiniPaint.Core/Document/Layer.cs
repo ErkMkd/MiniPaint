@@ -36,6 +36,9 @@ public sealed class Layer : LayerNode
     public LayerShape? Shape => Drawing as LayerShape;
     public bool IsShape => Drawing is LayerShape;
 
+    /// <summary>True for a shape layer that is the frame of a photo.</summary>
+    public bool IsPhoto => Shape?.Content.Photo is not null;
+
     public Layer(string name, int width, int height) : base(name)
     {
         Pixels = new PixelBuffer(width, height);

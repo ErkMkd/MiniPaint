@@ -59,7 +59,12 @@ public readonly record struct DocBox(double Left, double Top, double Right, doub
     private static DocBox? ContentOf(Layer layer)
     {
         if (PlacedShape.Of(layer)?.OnPixels() is { } shape)
-            return shape.Content.IsEmpty ? null : Around(shape.Content.Bounds(), shape.Matrix, shape.X, shape.Y);
+        {
+            if (shape.Content.IsEmpty) return null;
+            return shape.Content.Kind == ShapeKind.Ellipse
+                ? AroundEllipse(shape)
+                : Around(shape.Content.Bounds(), shape.Matrix, shape.X, shape.Y);
+        }
 
         // Without its font, a text is only the pixels it was saved with.
         if (layer.Text is { } text && FontCatalog.IsInstalled(text.Content.Style.FontFamily))
@@ -71,6 +76,18 @@ public readonly record struct DocBox(double Left, double Top, double Right, doub
         return PixelOps.TryGetOpaqueBounds(layer.Pixels, out int x, out int y, out int width, out int height)
             ? new DocBox(layer.OffsetX + x, layer.OffsetY + y, layer.OffsetX + x + width, layer.OffsetY + y + height)
             : null;
+    }
+
+    /// <summary>A rotated ellipse does not reach the corners of its rectangle.</summary>
+    private static DocBox AroundEllipse(PlacedShape ellipse)
+    {
+        double rx = ellipse.Content.Width / 2, ry = ellipse.Content.Height / 2;
+        var m = ellipse.Matrix;
+        var (x, y) = m.Map(rx, ry);
+        double halfWidth = Math.Sqrt(m.A * rx * m.A * rx + m.C * ry * m.C * ry);
+        double halfHeight = Math.Sqrt(m.B * rx * m.B * rx + m.D * ry * m.D * ry);
+        (x, y) = (ellipse.X + x, ellipse.Y + y);
+        return new DocBox(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
     }
 
     private static DocBox Around(SKRect rect, TextMatrix matrix, double x, double y)

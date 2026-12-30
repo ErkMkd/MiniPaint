@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SkiaSharp;
 
 namespace MiniPaint.Core.Imaging;
@@ -26,7 +27,45 @@ public static class ImageCodec
         if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
             throw new InvalidOperationException($"Failed to decode image: {result}");
 
-        return new PixelBuffer(desired.Width, desired.Height, pixels);
+        var (upright, width, height) = Upright(pixels, info.Width, info.Height, codec.EncodedOrigin);
+        return new PixelBuffer(width, height, upright);
+    }
+
+    /// <summary>True when an image saved this way has its width and height swapped.</summary>
+    internal static bool IsSideways(SKEncodedOrigin origin) => origin is
+        SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+
+    /// <summary>
+    /// Turn the pixels (4 bytes each) of an image upright: cameras save them as they were held, with a note.
+    /// </summary>
+    internal static (byte[] Pixels, int Width, int Height) Upright(byte[] pixels, int width, int height, SKEncodedOrigin origin)
+    {
+        // Where the image starts in the saved pixels, and the steps to the next pixel right, then down.
+        int last = width * height - 1;
+        var (start, right, down) = origin switch
+        {
+            SKEncodedOrigin.TopRight => (width - 1, -1, width),
+            SKEncodedOrigin.BottomRight => (last, -1, -width),
+            SKEncodedOrigin.BottomLeft => (last - width + 1, 1, -width),
+            SKEncodedOrigin.LeftTop => (0, width, 1),
+            SKEncodedOrigin.RightTop => (last - width + 1, -width, 1),
+            SKEncodedOrigin.RightBottom => (last, -width, -1),
+            SKEncodedOrigin.LeftBottom => (width - 1, width, -1),
+            _ => (0, 1, width)
+        };
+        if (start == 0 && right == 1 && !IsSideways(origin)) return (pixels, width, height);
+
+        var (newWidth, newHeight) = IsSideways(origin) ? (height, width) : (width, height);
+        var turned = new byte[pixels.Length];
+        var from = MemoryMarshal.Cast<byte, uint>(pixels);
+        var to = MemoryMarshal.Cast<byte, uint>(turned.AsSpan());
+        for (int y = 0, i = 0; y < newHeight; y++)
+        {
+            int source = start + y * down;
+            for (int x = 0; x < newWidth; x++, source += right)
+                to[i++] = from[source];
+        }
+        return (turned, newWidth, newHeight);
     }
 
     /// <summary>Save via a sibling temp file then replace (see <see cref="SaveViaTempFile"/>).</summary>

@@ -115,6 +115,8 @@ public class ShapeLayerTests
         using var ws = NewWorkspace();
         Assert.Equal((20, 30, 90, 90), InkOf(Draw(ws, ShapeKind.Rectangle, Filled, 20, 30, 110, 60, shift: true)));
         Assert.Equal((10, 60, 90, 90), InkOf(Draw(ws, ShapeKind.Rectangle, Filled, 100, 150, 60, 60, shift: true)));
+        var disc = Draw(ws, ShapeKind.Ellipse, Filled, 20, 30, 110, 60, shift: true);
+        Assert.Equal(("Ellipse 1", (20, 30, 90, 90)), (disc.Name, InkOf(disc)));
 
         var flat = Draw(ws, ShapeKind.Line, Thin, 20, 30, 120, 41, shift: true).Shape!.Content;
         Assert.Equal((100, 0), (flat.Width, flat.Height));

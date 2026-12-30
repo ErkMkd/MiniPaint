@@ -23,13 +23,7 @@ public sealed class WorkspaceManager : IDisposable
     public DocumentWorkspace OpenImage(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        PaintDocument doc;
-        if (path.EndsWith(".iff", StringComparison.OrdinalIgnoreCase) ||
-            path.EndsWith(".ilbm", StringComparison.OrdinalIgnoreCase) ||
-            path.EndsWith(".lbm", StringComparison.OrdinalIgnoreCase))
-            doc = IlbmCodec.LoadDocument(path);
-        else
-            doc = PaintDocument.FromImage(path);
+        var doc = IlbmCodec.IsIlbmPath(path) ? IlbmCodec.LoadDocument(path) : PaintDocument.FromImage(path);
         return Add(new DocumentWorkspace(doc));
     }
 

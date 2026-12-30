@@ -12,19 +12,35 @@
     </Style>
     <Style Selector="ToggleButton">
       <Setter Property="Focusable" Value="False" />
+      <Setter Property="Width" Value="36" />
       <Setter Property="Height" Value="32" />
-      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton > Path">
+      <Setter Property="Stroke" Value="White" />
+      <Setter Property="StrokeThickness" Value="1.5" />
+      <Setter Property="Width" Value="18" />
+      <Setter Property="Height" Value="14" />
     </Style>
   </UserControl.Styles>
 
   <WrapPanel ItemSpacing="8" LineSpacing="4">
-    <StackPanel Orientation="Horizontal" Spacing="2">
-      <ToggleButton Content="Line" IsChecked="{Binding IsLine}" ToolTip.Tip="Drag to draw a line; Shift keeps it straight (steps of 45°)" />
-      <ToggleButton Content="Rectangle" IsChecked="{Binding IsRectangle}" ToolTip.Tip="Drag to draw a rectangle; Shift makes a square" />
+    <StackPanel Orientation="Horizontal" Spacing="2" IsVisible="{Binding HasKinds}">
+      <!-- Icons, not words: the bar must fit on one line, or the page would move when another kind of shape is clicked. -->
+      <ToggleButton IsChecked="{Binding IsLine}" ToolTip.Tip="Line — drag to draw; Shift keeps it straight (steps of 45°)">
+        <Path Data="M2,13 L16,1" />
+      </ToggleButton>
+      <ToggleButton IsChecked="{Binding IsRectangle}" ToolTip.Tip="Rectangle — drag to draw; Shift makes a square">
+        <Path Data="M1,1 H17 V13 H1 Z" />
+      </ToggleButton>
+      <ToggleButton IsChecked="{Binding IsEllipse}" ToolTip.Tip="Ellipse — drag to draw; Shift makes a circle">
+        <Path Data="M1,7 A8,6 0 1 1 17,7 A8,6 0 1 1 1,7 Z" />
+      </ToggleButton>
     </StackPanel>
 
-    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsRectangle}">
+    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding CanFill}">
       <CheckBox Content="Fill" IsChecked="{Binding HasFill}" VerticalAlignment="Center" Focusable="False"
                 ToolTip.Tip="Paint the inside" />
       <ColorPicker Color="{Binding Fill}" IsEnabled="{Binding HasFill}" VerticalAlignment="Center" Height="32"
@@ -32,10 +48,10 @@
     </StackPanel>
 
     <StackPanel Orientation="Horizontal" Spacing="6">
-      <CheckBox Content="Outline" IsChecked="{Binding HasStroke}" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center" Focusable="False"
+      <CheckBox Content="Outline" IsChecked="{Binding HasStroke}" IsVisible="{Binding CanChooseOutline}" VerticalAlignment="Center" Focusable="False"
                 ToolTip.Tip="Paint a border, inside the edges" />
       <!-- Two pickers: a line always has its color. -->
-      <ColorPicker Color="{Binding Stroke}" IsEnabled="{Binding HasStroke}" IsVisible="{Binding IsRectangle}" VerticalAlignment="Center" Height="32"
+      <ColorPicker Color="{Binding Stroke}" IsEnabled="{Binding HasStroke}" IsVisible="{Binding CanChooseOutline}" VerticalAlignment="Center" Height="32"
                    ColorSpectrumComponents="SaturationValue" ToolTip.Tip="Outline color" />
       <ColorPicker Color="{Binding Stroke}" IsVisible="{Binding IsLine}" VerticalAlignment="Center" Height="32"
                    ColorSpectrumComponents="SaturationValue" ToolTip.Tip="Line color" />

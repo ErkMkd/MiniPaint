@@ -10,9 +10,14 @@ namespace MiniPaint.App.ViewModels;
 /// layer. <see cref="StyleEdited"/> fires when the user changes the style here. Lengths show in points at
 /// the document's resolution; styles hold pixels.
 /// </summary>
-public sealed class ShapeOptionsViewModel : ViewModelBase
+/// <param name="forPhotos">The same options for the frame of a photo: no kind to choose, no fill color.</param>
+public sealed class ShapeOptionsViewModel(bool forPhotos = false) : ViewModelBase
 {
     private bool _loading;
+
+    public bool HasKinds => !forPhotos;
+    public bool CanFill => !forPhotos && !IsLine;
+    public bool CanChooseOutline => !IsLine;
 
     public event Action<ShapeStyle>? StyleEdited;
 
@@ -70,6 +75,7 @@ public sealed class ShapeOptionsViewModel : ViewModelBase
 
     public bool IsLine { get => Kind == ShapeKind.Line; set => Choose(ShapeKind.Line, value); }
     public bool IsRectangle { get => Kind == ShapeKind.Rectangle; set => Choose(ShapeKind.Rectangle, value); }
+    public bool IsEllipse { get => Kind == ShapeKind.Ellipse; set => Choose(ShapeKind.Ellipse, value); }
 
     private void Choose(ShapeKind kind, bool value)
     {
@@ -80,7 +86,7 @@ public sealed class ShapeOptionsViewModel : ViewModelBase
         if (changed) KindChosen?.Invoke();
     }
 
-    /// <summary>A rectangle always has a fill or an outline: without either there would be nothing to see.</summary>
+    /// <summary>A rectangle or ellipse always has a fill or an outline: without either there would be nothing to see.</summary>
     public bool HasFill
     {
         get => Style.HasFill;

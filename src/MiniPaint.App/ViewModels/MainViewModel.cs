@@ -222,6 +222,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         SyncTextOptions();
         SyncShapeOptions();
+        SyncPhotoOptions();
     }
 
     // --- Shape tool ---
@@ -245,7 +246,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// other kind, the options are for the next shape).
     /// </summary>
     private Layer? StyledShapeLayer =>
-        CurrentTool == CanvasTool.Shape && ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } layer &&
+        CurrentTool == CanvasTool.Shape && ActiveWorkspace?.Document.ActiveLayer is { IsPhoto: false, Shape: { } shape } layer &&
         shape.Content.Kind == ShapeOptions.Kind ? layer : null;
 
     private void OnShapeStyleEdited(ShapeStyle style)
@@ -262,7 +263,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             ShapeOptions.SetDpi(ws.Document.Dpi);
         if (CurrentTool != CanvasTool.Shape)
             _shapeSetAside = null;
-        else if (ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } active &&
+        else if (ActiveWorkspace?.Document.ActiveLayer is { IsPhoto: false, Shape: { } shape } active &&
                  (active.Id != _shapeSetAside || shape.Content.Kind == ShapeOptions.Kind))
             ShapeOptions.Load(shape.Content.Kind, shape.Content.Style);
         OnPropertyChanged(nameof(ShapeTemplate));
@@ -271,16 +272,17 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <summary>The other kind is for the next shape; back to the kind of the active shape shows that one again.</summary>
     private void OnShapeKindChosen()
     {
-        _shapeSetAside = ActiveWorkspace?.Document.ActiveLayer is { Shape: { } shape } active &&
+        _shapeSetAside = ActiveWorkspace?.Document.ActiveLayer is { IsPhoto: false, Shape: { } shape } active &&
                          shape.Content.Kind != ShapeOptions.Kind ? active.Id : null;
         SyncShapeOptions();
     }
 
-    /// <summary>A shape was clicked on the canvas: show it, also when the other kind was chosen since.</summary>
+    /// <summary>A shape or photo was clicked on the canvas: show it, also when the other kind was chosen since.</summary>
     public void ShowPickedShape()
     {
         _shapeSetAside = null;
         SyncShapeOptions();
+        SyncPhotoOptions();
     }
 
     /// <summary>Size of the shape being drawn or dragged, for the status bar.</summary>
@@ -290,7 +292,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         double dpi = ws.Document.Dpi;
         return shape.IsLine
             ? $"Line {DescribeLength(shape.Length, dpi)}  ·  Shift: steps of 45° · Esc cancels"
-            : $"Rectangle {DescribeNumber(shape.Width, dpi)} × {DescribeLength(shape.Height, dpi)}  ·  Shift: square, or same proportions · Esc cancels";
+            : $"{(shape.Photo is null ? shape.Kind : "Photo")} {DescribeNumber(shape.Width, dpi)} × {DescribeLength(shape.Height, dpi)}  ·  " +
+              $"Shift: {(shape.Photo is null ? shape.Kind == ShapeKind.Ellipse ? "circle, or " : "square, or " : "")}same proportions · Esc cancels";
     }
 
     /// <summary>"12.5 mm", or "148 px" without a chosen resolution.</summary>
@@ -378,6 +381,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
         OnPropertyChanged(nameof(ShowShapeOptions));
+        OnPropertyChanged(nameof(ShowPhotoOptions));
         OnPropertyChanged(nameof(ShowMoveOptions));
         SyncToolOptions();
     }
@@ -387,6 +391,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowSelectionOptions));
         OnPropertyChanged(nameof(ShowTextOptions));
         OnPropertyChanged(nameof(ShowShapeOptions));
+        OnPropertyChanged(nameof(ShowPhotoOptions));
         OnPropertyChanged(nameof(ShowMoveOptions));
     }
 
@@ -405,6 +410,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         TextOptions.StyleEdited += OnTextStyleEdited;
         ShapeOptions.StyleEdited += OnShapeStyleEdited;
         ShapeOptions.KindChosen += OnShapeKindChosen;
+        PhotoOptions.StyleEdited += OnPhotoStyleEdited;
         // Demo document on first run is created from the window Opened handler.
     }
 
@@ -676,6 +682,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     ? DescribeShape(ws)
                     : CurrentTool == CanvasTool.Shape
                     ? "Drag to draw · click a shape to change it · drag its handles · Ctrl+drag moves it"
+                    : CurrentTool == CanvasTool.Photo
+                    ? DescribePhotoTool()
                     : CurrentTool == CanvasTool.MoveLayer
                     ? "Drag to move · arrows: 1 px, Shift+arrows: 10 px · drag a guide to move it, off the page to remove it"
                     : CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
@@ -1676,7 +1684,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     // --- Text ---
 
-    private const string RasterizeFirst = "This is a text or shape layer: Layer → Rasterize Layer turns it into pixels first.";
+    private const string RasterizeFirst = "This is a text, shape or photo layer: Layer → Rasterize Layer turns it into pixels first.";
 
     private bool RouteToText(TextEditAction action)
     {

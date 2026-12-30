@@ -37,6 +37,12 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
 
     private (double U, double V)[] HandlePlaces => Content.IsLine ? LineHandles : BoxHandles;
 
+    /// <summary>
+    /// True when the sides are level and upright: not rotated, or by quarter turns, maybe mirrored (which only
+    /// shows on a photo).
+    /// </summary>
+    private bool IsStraight => Matrix is { B: 0, C: 0, A: 1 or -1, D: 1 or -1 } or { A: 0, D: 0, B: 1 or -1, C: 1 or -1 };
+
     /// <summary>Ends of a line, or corners then sides of a rectangle, in the document.</summary>
     public IEnumerable<(double X, double Y)> Handles => HandlePlaces.Select(h => At(h.U, h.V));
 
@@ -45,7 +51,7 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
     {
         var (u, v) = HandlePlaces[handle];
         if (u != 0.5 && v != 0.5) return SnapAxes.Both;
-        return !Matrix.IsIdentity ? SnapAxes.None : u == 0.5 ? SnapAxes.Y : SnapAxes.X;
+        return !IsStraight ? SnapAxes.None : u == 0.5 == (Matrix.D != 0) ? SnapAxes.Y : SnapAxes.X;
     }
 
     /// <summary>Ends of the line, or corners of the rectangle, in order around it.</summary>
@@ -74,9 +80,14 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
             return Distance(x - t * w, y - t * h) <= Math.Max(half, tolerance);
         }
         if (!Inside(-tolerance)) return false;
-        return Content.Style.HasFill || !Inside(half * 2 + tolerance);
+        return Content.IsFilled || !Inside(half * 2 + tolerance);
 
-        bool Inside(double inset) => x >= inset && x <= w - inset && y >= inset && y <= h - inset;
+        bool Inside(double inset)
+        {
+            if (Content.Kind != ShapeKind.Ellipse) return x >= inset && x <= w - inset && y >= inset && y <= h - inset;
+            double rx = w / 2 - inset, ry = h / 2 - inset;
+            return rx > 0 && ry > 0 && Distance((x - w / 2) / rx, (y - h / 2) / ry) <= 1;
+        }
     }
 
     /// <summary>
@@ -97,7 +108,7 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
                 : new PlacedShape(Content with { Width = -dx, Height = -dy }, fixedX + dx, fixedY + dy, Matrix);
         }
 
-        if (Matrix.IsIdentity)
+        if (IsStraight)
             (docX, docY) = (ToPixel(docX), ToPixel(docY));
         var (x, y) = Matrix.Unmap(docX - X, docY - Y);
         double width = Content.Width, height = Content.Height;
@@ -116,6 +127,30 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
         double top = v == 0 ? height - Math.Max(h, 0) : Math.Min(h, 0);
         var (ax, ay) = Matrix.Map(left, top);
         return new PlacedShape(Content with { Width = Math.Abs(w), Height = Math.Abs(h) }, X + ax, Y + ay, Matrix);
+    }
+
+    /// <summary>The photo moved inside its frame by a document distance.</summary>
+    public PlacedShape MovePhoto(double dx, double dy)
+    {
+        if (Content.Photo is not { } photo) return this;
+        var (x, y) = Matrix.Unmap(dx, dy);
+        return this with { Content = Content with { Photo = photo.MovedBy(x, y, Content.Width, Content.Height) } };
+    }
+
+    /// <summary>
+    /// This rectangle or ellipse as another one, with other proportions (width over height). Its middle and
+    /// its shorter side stay.
+    /// </summary>
+    public PlacedShape WithProportions(ShapeKind kind, double proportions)
+    {
+        double side = Math.Max(1, ToPixel(Math.Min(Content.Width, Content.Height)));
+        double width = proportions > 1 ? Math.Max(1, ToPixel(side * proportions)) : side;
+        double height = proportions > 1 ? side : Math.Max(1, ToPixel(side / proportions));
+        var (x, y) = Matrix.Map((Content.Width - width) / 2, (Content.Height - height) / 2);
+        (x, y) = (X + x, Y + y);
+        return new PlacedShape(
+            Content with { Kind = kind, Width = width, Height = height },
+            IsStraight ? ToPixel(x) : x, IsStraight ? ToPixel(y) : y, Matrix);
     }
 
     private static (double X, double Y) SnapTo45(double dx, double dy)
@@ -162,14 +197,22 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
             Height = Content.Height * sy,
             Style = Content.Style.Scaled(thickness)
         };
-        if (Math.Abs(m.A) <= tolerance * sx && Math.Abs(m.D) <= tolerance * sy)
+        bool quarter = Math.Abs(m.A) <= tolerance * sx && Math.Abs(m.D) <= tolerance * sy;
+        bool level = Math.Abs(m.B) <= tolerance * sx && Math.Abs(m.C) <= tolerance * sy;
+        // A photo keeps its turn, even when its frame looks the same without it.
+        if (content.Photo is not null && (quarter || level))
+        {
+            return new PlacedShape(content, X, Y, new TextMatrix(
+                Math.Round(m.A / sx), Math.Round(m.B / sx), Math.Round(m.C / sy), Math.Round(m.D / sy)));
+        }
+        if (quarter)
         {
             // A quarter turn: a straight rectangle again, with its width and height swapped.
             content = content with { Width = content.Height, Height = content.Width };
             return new PlacedShape(
                 content, m.C < 0 ? X - content.Width : X, m.B < 0 ? Y - content.Height : Y, TextMatrix.Identity);
         }
-        if (Math.Abs(m.B) > tolerance * sx || Math.Abs(m.C) > tolerance * sy)
+        if (!level)
             return new PlacedShape(content, X, Y, new TextMatrix(m.A / sx, m.B / sx, m.C / sy, m.D / sy));
         // Straight, maybe mirrored: a rectangle looks the same, from another corner.
         return new PlacedShape(
@@ -181,18 +224,15 @@ public sealed record PlacedShape(ShapeContent Content, double X, double Y, TextM
     /// </summary>
     internal PlacedShape OnPixels()
     {
-        if (!Matrix.IsIdentity || Content.IsEmpty) return this;
+        if (!IsStraight || Content.IsEmpty) return this;
         double half = Content.Style.StrokeWidth / 2;
         if (!Content.IsLine)
         {
-            double left = ToPixel(X), top = ToPixel(Y);
+            double x = ToPixel(X), y = ToPixel(Y);
+            var (endX, endY) = At(1, 1);
+            var (width, height) = Matrix.Unmap(ToPixel(endX) - x, ToPixel(endY) - y);
             return new PlacedShape(
-                Content with
-                {
-                    Width = Math.Max(1, ToPixel(X + Content.Width) - left),
-                    Height = Math.Max(1, ToPixel(Y + Content.Height) - top)
-                },
-                left, top, Matrix);
+                Content with { Width = Math.Max(1, width), Height = Math.Max(1, height) }, x, y, Matrix);
         }
         if (Content.Height == 0) return this with { Y = ToPixel(Y - half) + half };
         if (Content.Width == 0) return this with { X = ToPixel(X - half) + half };

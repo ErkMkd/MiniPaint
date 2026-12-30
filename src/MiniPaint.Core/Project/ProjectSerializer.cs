@@ -15,7 +15,8 @@ namespace MiniPaint.Core.Project;
 /// <summary>
 /// Native .minipaint format: ZIP containing manifest.json + layer_N.png files (+ mask_N.png,
 /// grayscale, for layers with a mask). Preserves layers, offsets, opacity, blend mode,
-/// visibility, layer masks, groups, filters, editable text and document dimensions.
+/// visibility, layer masks, groups, filters, editable text and shapes, and document dimensions. The photos
+/// of photo layers are in photos/, as the files they came from.
 /// </summary>
 public static class ProjectSerializer
 {
@@ -23,10 +24,10 @@ public static class ProjectSerializer
 
     /// <summary>
     /// Version 2 adds layer masks, version 3 groups and filters (a "nodes" tree instead of the flat
-    /// "layers" list), version 4 text layers, version 5 shape layers. A file is written with the
+    /// "layers" list), version 4 text layers, version 5 shape layers, version 6 photos and ellipses. A file is written with the
     /// lowest version that holds it, so projects that do not use the newer features still open in older MiniPaint builds.
     /// </summary>
-    private const int FormatVersion = 5;
+    private const int FormatVersion = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -56,10 +57,15 @@ public static class ProjectSerializer
             var allNodes = document.AllNodes.ToList();
             bool text = layers.Any(l => l.IsText);
             bool shape = layers.Any(l => l.IsShape);
+            bool photo = layers.Any(l => l.IsPhoto || l.Shape?.Content.Kind == ShapeKind.Ellipse);
+            // One file for a photo, however many layers show it.
+            var photos = layers.Select(l => l.Shape?.Content.Photo?.Photo).OfType<Photo>().Distinct()
+                .Select((p, i) => (Photo: p, File: $"photos/photo_{i:D3}{p.Extension}"))
+                .ToDictionary(p => p.Photo, p => p.File);
             bool tree = text || shape || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
             var manifest = new ProjectManifest
             {
-                Version = shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
+                Version = photo ? 6 : shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
                 Name = document.Name,
                 Width = document.Width,
                 Height = document.Height,
@@ -87,7 +93,7 @@ public static class ProjectSerializer
                     File = LayerFile(i),
                     Mask = l.HasMask ? MaskFile(i) : null
                 }).ToList(),
-                Nodes = tree ? NodesOf(document.Root, layers) : null
+                Nodes = tree ? NodesOf(document.Root, layers, photos) : null
             };
 
             var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
@@ -110,6 +116,12 @@ public static class ProjectSerializer
                     using var gray = MaskToGray(mask, layer.Pixels.Width, layer.Pixels.Height);
                     ImageCodec.SavePng(gray, maskStream);
                 }
+            }
+
+            foreach (var (image, file) in photos)
+            {
+                using var photoStream = zip.CreateEntry(file, CompressionLevel.NoCompression).Open(); // already compressed
+                photoStream.Write(image.File.Span);
             }
         }
 
@@ -151,8 +163,9 @@ public static class ProjectSerializer
 
         if (manifest.Nodes is { } nodes)
         {
+            var photos = new Dictionary<string, Photo?>();
             foreach (var node in nodes)
-                doc.AddNode(LoadNode(zip, node), doc.Root);
+                doc.AddNode(LoadNode(zip, node, photos), doc.Root);
         }
         else
         {
@@ -168,7 +181,7 @@ public static class ProjectSerializer
                     OffsetY = layerInfo.OffsetY,
                     File = layerInfo.File,
                     Mask = layerInfo.Mask
-                }));
+                }, photos: []));
             }
         }
 
@@ -256,7 +269,8 @@ public static class ProjectSerializer
     private static string LayerFile(int index) => $"layers/layer_{index:D3}.png";
     private static string MaskFile(int index) => $"layers/mask_{index:D3}.png";
 
-    private static List<NodeManifest> NodesOf(LayerGroup group, IReadOnlyList<Layer> layers)
+    private static List<NodeManifest> NodesOf(
+        LayerGroup group, IReadOnlyList<Layer> layers, IReadOnlyDictionary<Photo, string> photos)
     {
         var list = new List<NodeManifest>(group.Children.Count);
         foreach (var node in group.Children)
@@ -277,23 +291,24 @@ public static class ProjectSerializer
                 info.File = LayerFile(i);
                 info.Mask = layer.HasMask ? MaskFile(i) : null;
                 info.Text = layer.Text is { } text ? TextManifest.From(text) : null;
-                info.Shape = layer.Shape is { } shape ? ShapeManifest.From(shape) : null;
+                info.Shape = layer.Shape is { } shape ? ShapeManifest.From(shape, photos) : null;
             }
             else if (node is LayerGroup child)
             {
                 info.Type = "group";
                 info.Expanded = child.IsExpanded;
-                info.Children = NodesOf(child, layers);
+                info.Children = NodesOf(child, layers, photos);
             }
             list.Add(info);
         }
         return list;
     }
 
-    private static LayerNode LoadNode(ZipArchive zip, NodeManifest info)
+    /// <param name="photos">Photos already read, by file: layers can share one.</param>
+    private static LayerNode LoadNode(ZipArchive zip, NodeManifest info, Dictionary<string, Photo?> photos)
     {
         if (info.Type != "group")
-            return LoadLayer(zip, info);
+            return LoadLayer(zip, info, photos);
 
         BlendModeNames.TryParse(info.BlendMode, out var blendMode);
         var group = new LayerGroup(info.Name)
@@ -305,11 +320,11 @@ public static class ProjectSerializer
             Filters = LoadFilters(info.Filters)
         };
         foreach (var child in info.Children ?? [])
-            group.Insert(group.Children.Count, LoadNode(zip, child));
+            group.Insert(group.Children.Count, LoadNode(zip, child, photos));
         return group;
     }
 
-    private static Layer LoadLayer(ZipArchive zip, NodeManifest info)
+    private static Layer LoadLayer(ZipArchive zip, NodeManifest info, Dictionary<string, Photo?> photos)
     {
         if (info.File is not { } file)
             throw new InvalidOperationException($"Layer '{info.Name}' has no image file.");
@@ -330,8 +345,29 @@ public static class ProjectSerializer
             layer.SetMask(GrayToMask(gray));
         }
         // The saved image is shown as is (the font may be missing here); it is drawn again when edited.
-        layer.RestoreDrawing((LayerDrawing?)info.Text?.ToLayerText() ?? info.Shape?.ToLayerShape());
+        layer.RestoreDrawing((LayerDrawing?)info.Text?.ToLayerText() ?? info.Shape?.ToLayerShape(file => LoadPhoto(zip, file, photos)));
         return layer;
+    }
+
+    /// <summary>Null when the file is missing or cannot be read.</summary>
+    private static Photo? LoadPhoto(ZipArchive zip, string file, Dictionary<string, Photo?> photos)
+    {
+        if (photos.TryGetValue(file, out var photo)) return photo;
+        if (zip.GetEntry(file) is { } entry)
+        {
+            using var stream = entry.Open();
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            try
+            {
+                photo = new Photo(ms.ToArray());
+            }
+            catch (InvalidOperationException)
+            {
+                // Not an image: the layer stays as it was drawn.
+            }
+        }
+        return photos[file] = photo;
     }
 
     /// <summary>Filters of a kind this build does not know are left out.</summary>
@@ -506,7 +542,7 @@ public static class ProjectSerializer
     /// <summary>The shape of a shape layer (the layer's image is its rendering).</summary>
     private sealed class ShapeManifest
     {
-        /// <summary>"Line" or "Rectangle".</summary>
+        /// <summary>"Line", "Rectangle" or "Ellipse".</summary>
         public string Kind { get; set; } = "";
         public double Width { get; set; }
         public double Height { get; set; }
@@ -523,8 +559,10 @@ public static class ProjectSerializer
         public double AnchorY { get; set; }
         /// <summary>Rotation / stretch (A, B, C, D); absent when there is none.</summary>
         public double[]? Matrix { get; set; }
+        /// <summary>The photo that fills the shape; absent for a plain shape.</summary>
+        public PhotoManifest? Photo { get; set; }
 
-        public static ShapeManifest From(LayerShape shape)
+        public static ShapeManifest From(LayerShape shape, IReadOnlyDictionary<Photo, string> photos)
         {
             var style = shape.Content.Style;
             return new ShapeManifest
@@ -541,12 +579,17 @@ public static class ProjectSerializer
                 AntiAlias = style.AntiAlias,
                 AnchorX = shape.AnchorX,
                 AnchorY = shape.AnchorY,
-                Matrix = FromMatrix(shape.Matrix)
+                Matrix = FromMatrix(shape.Matrix),
+                Photo = shape.Content.Photo is { } fill
+                    ? new PhotoManifest { File = photos[fill.Photo], Zoom = fill.Zoom, CenterX = fill.CenterX, CenterY = fill.CenterY }
+                    : null
             };
         }
 
-        /// <summary>Null for a kind this build does not know: the layer then stays as its image.</summary>
-        public LayerShape? ToLayerShape()
+        /// <summary>
+        /// Null for a kind this build does not know, or a photo that cannot be read: the layer then stays as its image.
+        /// </summary>
+        public LayerShape? ToLayerShape(Func<string, Photo?> loadPhoto)
         {
             if (!Enum.TryParse<ShapeKind>(Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind)) return null;
             var style = new ShapeStyle
@@ -559,8 +602,23 @@ public static class ProjectSerializer
                 CornerRadius = CornerRadius,
                 AntiAlias = AntiAlias
             };
-            return new LayerShape(new ShapeContent(kind, Width, Height, style.Sanitized()), AnchorX, AnchorY, ToMatrix(Matrix));
+            var content = new ShapeContent(kind, Width, Height, style.Sanitized());
+            if (Photo is { } fill)
+            {
+                if (loadPhoto(fill.File) is not { } photo) return null;
+                content = content with { Photo = new PhotoFill(photo, fill.Zoom, fill.CenterX, fill.CenterY).Sanitized() };
+            }
+            return new LayerShape(content, AnchorX, AnchorY, ToMatrix(Matrix));
         }
+    }
+
+    /// <summary>A photo and how it sits in its frame (see <see cref="PhotoFill"/>).</summary>
+    private sealed class PhotoManifest
+    {
+        public string File { get; set; } = "";
+        public double Zoom { get; set; } = 1;
+        public double CenterX { get; set; } = 0.5;
+        public double CenterY { get; set; } = 0.5;
     }
 
     private static double[]? FromMatrix(TextMatrix m) => m.IsIdentity ? null : [m.A, m.B, m.C, m.D];

@@ -6,7 +6,8 @@ namespace MiniPaint.Core.Shapes;
 public enum ShapeKind
 {
     Line,
-    Rectangle
+    Rectangle,
+    Ellipse
 }
 
 /// <summary>How a shape is painted. Lengths are in document pixels. A line only uses its stroke.</summary>
@@ -18,7 +19,7 @@ public sealed record ShapeStyle
     public bool HasFill { get; init; } = true;
     public TextColor Fill { get; init; } = new(47, 62, 78);
 
-    /// <summary>Outline of a rectangle, drawn inside its edges; a line always has its stroke.</summary>
+    /// <summary>Outline of a rectangle or ellipse, drawn inside its edges; a line always has its stroke.</summary>
     public bool HasStroke { get; init; }
     public TextColor Stroke { get; init; } = TextColor.Black;
     public float StrokeWidth { get; init; } = 1;
@@ -45,15 +46,22 @@ public sealed record ShapeStyle
 }
 
 /// <summary>
-/// A line or rectangle, placed by its anchor: the start of the line, the top-left corner of the rectangle.
+/// A line, rectangle or ellipse, placed by its anchor: the start of the line, the top-left corner of the
+/// rectangle, or of the one around the ellipse.
 /// </summary>
-/// <param name="Width">Rectangle: its width (0 or more). Line: how far its end is to the right of its start (negative = left).</param>
+/// <param name="Width">Rectangle, ellipse: its width (0 or more). Line: how far its end is to the right of its start (negative = left).</param>
 /// <param name="Height">Same, downwards.</param>
 public sealed record ShapeContent(ShapeKind Kind, double Width, double Height, ShapeStyle Style)
 {
+    /// <summary>The photo that fills a rectangle or ellipse, instead of its color; it is then the frame of the photo.</summary>
+    public PhotoFill? Photo { get; init; }
+
     public bool IsLine => Kind == ShapeKind.Line;
 
-    /// <summary>A line with no length, a rectangle with no width or height: nothing to see.</summary>
+    /// <summary>True when the inside is painted.</summary>
+    public bool IsFilled => Photo is not null || Style.HasFill;
+
+    /// <summary>A line with no length, a rectangle or ellipse with no width or height: nothing to see.</summary>
     public bool IsEmpty => IsLine ? Length < 0.5 : Width < 0.5 || Height < 0.5;
 
     public double Length => Math.Sqrt(Width * Width + Height * Height);
@@ -90,11 +98,19 @@ public sealed record ShapeContent(ShapeKind Kind, double Width, double Height, S
         float smallest = Math.Min(box.Width, box.Height);
         float radius = Math.Min(Style.CornerRadius, smallest / 2);
         bool allStroke = Style.HasStroke && stroke * 2 >= smallest;
-        if (Style.HasFill && !allStroke)
+        if (IsFilled && !allStroke)
         {
-            paint.Color = ToSkia(Style.Fill);
             // Under an opaque outline the fill stops halfway: its color does not show around it.
-            DrawBox(canvas, box, radius, Style is { HasStroke: true, Stroke.A: 255 } ? stroke / 2 : 0, paint);
+            float inset = Style is { HasStroke: true, Stroke.A: 255 } ? stroke / 2 : 0;
+            if (Photo is { } photo)
+            {
+                photo.PaintWith(paint, Width, Height, () => DrawBox(canvas, box, radius, inset, paint));
+            }
+            else
+            {
+                paint.Color = ToSkia(Style.Fill);
+                DrawBox(canvas, box, radius, inset, paint);
+            }
         }
         if (!Style.HasStroke) return;
         paint.Color = ToSkia(Style.Stroke);
@@ -106,9 +122,14 @@ public sealed record ShapeContent(ShapeKind Kind, double Width, double Height, S
         DrawBox(canvas, box, radius, allStroke ? 0 : stroke / 2, paint);
     }
 
-    private static void DrawBox(SKCanvas canvas, SKRect box, float radius, float inset, SKPaint paint)
+    private void DrawBox(SKCanvas canvas, SKRect box, float radius, float inset, SKPaint paint)
     {
         box.Inflate(-inset, -inset);
+        if (Kind == ShapeKind.Ellipse)
+        {
+            canvas.DrawOval(box, paint);
+            return;
+        }
         radius = Math.Max(0, radius - inset);
         if (radius > 0) canvas.DrawRoundRect(box, radius, radius, paint);
         else canvas.DrawRect(box, paint);

@@ -30,7 +30,8 @@ public enum CanvasTool
     FreeTransform,
     MaskBrush,
     Text,
-    Shape
+    Shape,
+    Photo
 }
 
 /// <summary>Edit menu entries that act on the text while it is typed.</summary>
@@ -120,7 +121,7 @@ public sealed partial class ImageCanvas : Control
     private Point? _brushHover;
     private Cursor? _hiddenCursor;
 
-    private enum ShapeDrag { None, Press, Handle, Move }
+    private enum ShapeDrag { None, Press, Handle, Move, Reframe }
 
     /// <summary>What the pointer does while pressed with the Shape tool (Press = nothing yet: a click, or a new shape).</summary>
     private ShapeDrag _shapeDrag;
@@ -137,6 +138,9 @@ public sealed partial class ImageCanvas : Control
 
     /// <summary>How close to a shape or a handle a click still counts.</summary>
     private const double ShapeClickMargin = 6;
+
+    /// <summary>Radius on the screen of the handle that moves a photo inside its frame.</summary>
+    private const double ReframeRadius = 10;
 
     private enum TextDrag { None, NewBox, Select, Move, LeftEdge, RightEdge }
 
@@ -232,7 +236,7 @@ public sealed partial class ImageCanvas : Control
         set => SetValue(ShapeTemplateProperty, value);
     }
 
-    /// <summary>A shape was clicked with the Shape tool (its layer is now the active one).</summary>
+    /// <summary>A shape or photo was clicked with its tool (its layer is now the active one).</summary>
     public event Action? ShapePicked;
 
     public event Action? StatusChanged;
@@ -512,7 +516,7 @@ public sealed partial class ImageCanvas : Control
             return;
         }
 
-        if (Tool == CanvasTool.Shape)
+        if (Tool is CanvasTool.Shape or CanvasTool.Photo)
         {
             PressShape(ws, p, e.KeyModifiers);
             e.Pointer.Capture(this);
@@ -956,7 +960,7 @@ public sealed partial class ImageCanvas : Control
             return;
         }
 
-        if (Tool == CanvasTool.Shape && !ws.IsTransforming)
+        if (Tool is CanvasTool.Shape or CanvasTool.Photo && !ws.IsTransforming)
         {
             MoveShapePointer(ws, p, e.KeyModifiers);
             e.Handled = true;
@@ -1239,16 +1243,25 @@ public sealed partial class ImageCanvas : Control
         return moves && ws.Nudge(dx, dy);
     }
 
-    // --- Shape tool ---
-
-    /// <summary>The active layer when its handles show: a shape of the kind chosen in the options bar.</summary>
-    private Layer? ShapeWithHandles(DocumentWorkspace ws) =>
-        Tool == CanvasTool.Shape && !ws.IsTransforming && ws.Document.ActiveLayer is { Shape: { } shape } layer &&
-        shape.Content.Kind == ShapeTemplate.Kind && DocumentWorkspace.IsShown(layer) ? layer : null;
+    // --- Shape and Photo tools ---
 
     /// <summary>
-    /// A handle of the active shape: change it. Ctrl: move the shape under the pointer. Elsewhere: a drag
-    /// draws a new shape (also over another one), a click picks the shape there.
+    /// The active layer when its handles show: a photo with the Photo tool, a shape of the kind chosen in
+    /// the options bar with the Shape tool.
+    /// </summary>
+    private Layer? ShapeWithHandles(DocumentWorkspace ws)
+    {
+        if (ws.IsTransforming || ws.Document.ActiveLayer is not { Shape: { } shape } layer) return null;
+        bool isMine = layer.IsPhoto
+            ? Tool == CanvasTool.Photo
+            : Tool == CanvasTool.Shape && shape.Content.Kind == ShapeTemplate.Kind;
+        return isMine && DocumentWorkspace.IsShown(layer) ? layer : null;
+    }
+
+    /// <summary>
+    /// A handle of the active shape or photo: change it. Then, with the Shape tool, a drag draws a new shape
+    /// (also over another one), a click picks the shape there, and Ctrl moves it. The Photo tool draws
+    /// nothing: it moves the photo under the pointer.
     /// </summary>
     private void PressShape(DocumentWorkspace ws, Point p, KeyModifiers modifiers)
     {
@@ -1257,9 +1270,7 @@ public sealed partial class ImageCanvas : Control
         var active = ShapeWithHandles(ws);
         if (modifiers.HasFlag(KeyModifiers.Control))
         {
-            double margin = ShapeClickMargin / ws.Zoom;
-            var target = PlacedShape.Of(active)?.IsHit(doc.X, doc.Y, margin) == true ? active : ws.ShapeLayerAt(doc.X, doc.Y, margin);
-            if (target is not null) BeginShapeDrag(ws, target, ShapeDrag.Move);
+            MoveShapeUnder(ws, active, doc);
             return;
         }
         if (active is not null && ShapeHandleUnder(ws, active, p) is { } handle)
@@ -1270,7 +1281,22 @@ public sealed partial class ImageCanvas : Control
             BeginShapeDrag(ws, active, ShapeDrag.Handle);
             return;
         }
-        _shapeDrag = ShapeDrag.Press;
+        if (Tool == CanvasTool.Shape)
+            _shapeDrag = ShapeDrag.Press;
+        else if (active is not null && IsOnReframeHandle(ws, active, p))
+            BeginShapeDrag(ws, active, ShapeDrag.Reframe);
+        else
+            MoveShapeUnder(ws, active, doc);
+    }
+
+    /// <summary>Start moving the shape (or photo, with its tool) at a document point: the active one first.</summary>
+    private void MoveShapeUnder(DocumentWorkspace ws, Layer? active, Point doc)
+    {
+        double margin = ShapeClickMargin / ws.Zoom;
+        var target = PlacedShape.Of(active)?.IsHit(doc.X, doc.Y, margin) == true
+            ? active
+            : ws.ShapeLayerAt(doc.X, doc.Y, margin, photos: Tool == CanvasTool.Photo);
+        if (target is not null) BeginShapeDrag(ws, target, ShapeDrag.Move);
     }
 
     private void BeginShapeDrag(DocumentWorkspace ws, Layer layer, ShapeDrag drag)
@@ -1321,10 +1347,11 @@ public sealed partial class ImageCanvas : Control
                     by = SnapMove(ws, ws.Document.ActiveLayer!, by, AxesOf(by, shift));
                     ws.UpdateShape(_shapeAtPress!.MovedBy(by.X, by.Y));
                     break;
+                case ShapeDrag.Reframe:
+                    ws.UpdateShape(_shapeAtPress!.MovePhoto(doc.X - start.X, doc.Y - start.Y));
+                    break;
                 case ShapeDrag.None:
-                    Cursor = new Cursor(ShapeWithHandles(ws) is { } layer && ShapeHandleUnder(ws, layer, p) is not null
-                        ? StandardCursorType.SizeAll
-                        : StandardCursorType.Cross);
+                    Cursor = new Cursor(HoverCursor(ws, p, doc));
                     break;
             }
         }
@@ -1334,6 +1361,17 @@ public sealed partial class ImageCanvas : Control
             _shapeDrag = ShapeDrag.None;
             ws.CancelShapeEdit();
         }
+    }
+
+    private StandardCursorType HoverCursor(DocumentWorkspace ws, Point p, Point doc)
+    {
+        var active = ShapeWithHandles(ws);
+        if (active is not null && ShapeHandleUnder(ws, active, p) is not null) return StandardCursorType.SizeAll;
+        if (Tool == CanvasTool.Shape) return StandardCursorType.Cross;
+        if (active is not null && IsOnReframeHandle(ws, active, p)) return StandardCursorType.Hand;
+        return ws.ShapeLayerAt(doc.X, doc.Y, ShapeClickMargin / ws.Zoom, photos: true) is not null
+            ? StandardCursorType.SizeAll
+            : StandardCursorType.Arrow;
     }
 
     private void ReleaseShape(DocumentWorkspace? ws, Point p)
@@ -1366,8 +1404,8 @@ public sealed partial class ImageCanvas : Control
 
     private static void DrawShapeHandles(DrawingContext context, DocumentWorkspace ws, PlacedShape shape)
     {
-        // Not over a stroke: it would hide the color of a thin one.
-        if (!shape.Content.IsLine && !shape.Content.Style.HasStroke)
+        // Not over a stroke: it would hide the color of a thin one. That of an ellipse is elsewhere.
+        if (!shape.Content.IsLine && (!shape.Content.Style.HasStroke || shape.Content.Kind == ShapeKind.Ellipse))
         {
             var outline = Polygon(ws, shape.Outline);
             context.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), 1), outline);
@@ -1375,7 +1413,28 @@ public sealed partial class ImageCanvas : Control
         }
         foreach (var handle in shape.Handles)
             DrawHandle(context, ToScreen(ws, handle));
+
+        if (ReframeHandle(ws, shape) is not { } middle) return;
+        var white = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255));
+        context.DrawEllipse(white, new Pen(Brushes.DodgerBlue, 1.5), middle, ReframeRadius, ReframeRadius);
+        context.DrawEllipse(Brushes.White, new Pen(Brushes.DodgerBlue, 1.5), middle, ReframeRadius / 2, ReframeRadius / 2);
     }
+
+    /// <summary>
+    /// Where the round handle that moves a photo inside its frame is: in the middle. None when the photo
+    /// shows whole, or is too small on the screen to leave room around it.
+    /// </summary>
+    private static Point? ReframeHandle(DocumentWorkspace ws, PlacedShape shape)
+    {
+        var content = shape.Content;
+        if (content.Photo?.CanMoveIn(content.Width, content.Height) != true ||
+            Math.Min(content.Width, content.Height) * ws.Zoom < ReframeRadius * 4) return null;
+        var corners = shape.Outline;
+        return ToScreen(ws, ((corners[0].X + corners[2].X) / 2, (corners[0].Y + corners[2].Y) / 2));
+    }
+
+    private static bool IsOnReframeHandle(DocumentWorkspace ws, Layer layer, Point p) =>
+        ReframeHandle(ws, PlacedShape.Of(layer)!) is { } middle && Point.Distance(middle, p) <= ReframeRadius + 1;
 
     private static void DrawHandle(DrawingContext context, Point center)
     {

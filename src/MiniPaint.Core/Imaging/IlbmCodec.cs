@@ -25,6 +25,9 @@ public static class IlbmCodec
         public uint Camg { get; init; }
     }
 
+    public static bool IsIlbmPath(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".iff" or ".ilbm" or ".lbm";
+
     public static bool CanExport(PaintDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);

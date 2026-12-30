@@ -6,7 +6,7 @@ using Avalonia.VisualTree;
 
 namespace MiniPaint.App.Views;
 
-/// <summary>Options of the Shape tool: line or rectangle, colors, thickness and corners.</summary>
+/// <summary>Options of the Shape tool: kind, colors, thickness and corners. Also those of a photo's frame.</summary>
 public partial class ShapeOptionsBar : UserControl
 {
     public ShapeOptionsBar()
