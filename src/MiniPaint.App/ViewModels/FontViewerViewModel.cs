@@ -39,6 +39,7 @@ public partial class FontViewerViewModel : ViewModelBase
     private readonly IReadOnlyList<FontFamilyItem> _all;
     /// <summary>The style last chosen, looked for in each family.</summary>
     private FontFace _wantedFace;
+    private bool _facePicked;
     private bool _updating;
 
     [ObservableProperty] public partial string SearchText { get; set; } = "";
@@ -95,11 +96,14 @@ public partial class FontViewerViewModel : ViewModelBase
     public string Specimen { get; } =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789 € % & @ # + / ( ) • – —\nàâäçéèêëîïôöùûüÿœæ ÀÂÇÉÈÊŒ « » ’ …";
 
-    /// <summary><paramref name="style"/> in the chosen font.</summary>
+    /// <summary>
+    /// <paramref name="style"/> in the chosen font. Bold and italic words stay so, unless a style of the font was picked.
+    /// </summary>
     public TextStyle ApplyTo(TextStyle style)
     {
         ArgumentNullException.ThrowIfNull(style);
-        return Current is { } font && SelectedFace is { } face ? style.WithFace(face.Face) with { FontFamily = font.Name } : style;
+        if (Current is not { } font || SelectedFace is not { } face) return style;
+        return style.WithFace(_facePicked ? face.Face : FontCatalog.ClosestFace(font.Name, style.Face)) with { FontFamily = font.Name };
     }
 
     private string ShownSample => string.IsNullOrWhiteSpace(SampleText) ? DefaultSample : SampleText;
@@ -165,6 +169,7 @@ public partial class FontViewerViewModel : ViewModelBase
     {
         if (_updating || value is null) return;
         _wantedFace = value.Face;
+        _facePicked = true;
         Changed?.Invoke();
     }
 }

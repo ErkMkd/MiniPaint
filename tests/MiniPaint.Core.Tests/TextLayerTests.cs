@@ -243,11 +243,11 @@ public class TextLayerTests
         using var ws = NewWorkspace();
         var layer = AddText(ws, "Color");
         for (byte r = 50; r < 60; r++)
-            ws.SetTextStyle(layer, Style with { Color = new TextColor(r, 0, 0) });
+            ws.SetTextStyle(layer, s => s with { Color = new TextColor(r, 0, 0) });
         Assert.Equal(59, layer.Text!.Content.Style.Color.R);
         ws.History.Undo();
         Assert.Equal(Style.Color, layer.Text!.Content.Style.Color);
-        ws.SetTextStyle(layer, Style with { Size = 40 }); // after an undo: a step of its own
+        ws.SetTextStyle(layer, s => s with { Size = 40 }); // after an undo: a step of its own
         ws.History.Undo();
         Assert.Equal(24, layer.Text!.Content.Style.Size);
         ws.History.Undo();

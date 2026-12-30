@@ -200,21 +200,34 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private Layer? StyledTextLayer =>
         CurrentTool == CanvasTool.Text && ActiveWorkspace?.Document.ActiveLayer is { IsText: true } layer ? layer : null;
 
-    private void OnTextStyleEdited(TextStyle style)
+    private void OnTextStyleEdited(Func<TextStyle, TextStyle> change)
     {
         if (ActiveWorkspace is { } ws && StyledTextLayer is { } layer)
-            ws.SetTextStyle(layer, style);
+            ws.SetTextStyle(layer, change);
         OnPropertyChanged(nameof(TextStyle));
     }
 
-    /// <summary>Show the style of the active text layer in the options bar.</summary>
+    private void OnTextBulletEdited(string bullet)
+    {
+        if (ActiveWorkspace is { } ws && StyledTextLayer is { } layer)
+            ws.SetTextBullet(layer, bullet);
+    }
+
+    /// <summary>Show in the options bar the styles of the selected characters, or of the active text layer.</summary>
     private void SyncTextOptions()
     {
         TextOptions.IsEditing = ActiveWorkspace?.IsEditingText == true;
         if (ActiveWorkspace is { } ws && TextOptions.SetDpi(ws.Document.Dpi))
             OnPropertyChanged(nameof(TextStyle));
-        if (StyledTextLayer?.Text is not { } text) return;
-        TextOptions.Load(text.Content.Style);
+        if (StyledTextLayer is not { Text.Content: var content } layer)
+        {
+            TextOptions.LoadNone();
+            return;
+        }
+        if (ActiveWorkspace?.ActiveTextEdit is { } edit && ReferenceEquals(edit.Layer, layer))
+            TextOptions.Load(edit.CurrentStyles, edit.CurrentBullets);
+        else
+            TextOptions.Load(content.StylesIn(0, content.Text.Length), content.BulletsIn(0, content.Text.Length));
         OnPropertyChanged(nameof(TextStyle));
     }
 
@@ -408,6 +421,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         SelectedWandSample = WandSamples[0];
         _manager.Changed += RefreshFromManager;
         TextOptions.StyleEdited += OnTextStyleEdited;
+        TextOptions.BulletEdited += OnTextBulletEdited;
         ShapeOptions.StyleEdited += OnShapeStyleEdited;
         ShapeOptions.KindChosen += OnShapeKindChosen;
         PhotoOptions.StyleEdited += OnPhotoStyleEdited;
@@ -677,7 +691,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 (DraggedGuide is { } guide
                     ? DescribeGuide(guide, doc.Dpi)
                     : ws.IsEditingText
-                    ? "Typing text — Esc or Ctrl+Enter when done · Ctrl+drag moves it · drag an edge to wrap"
+                    ? "Typing text — select characters to restyle them · Esc or Ctrl+Enter when done · Ctrl+drag moves it · drag an edge to wrap"
                     : ws.IsEditingShape
                     ? DescribeShape(ws)
                     : CurrentTool == CanvasTool.Shape
@@ -1728,8 +1742,9 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Font viewer: every choice shows at once on the text being edited (or the active text layer);
-    /// OK keeps it, Cancel puts the font back. Without a text, it sets the font of the next one.
+    /// Font viewer: every choice shows at once on the characters selected, else on the whole text being
+    /// edited (or the active text layer); OK keeps it, Cancel puts the fonts back. Without a text, it sets
+    /// the font of the next one.
     /// </summary>
     [RelayCommand]
     private async Task FontViewerAsync()
@@ -1744,8 +1759,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         bool ownEdit = ws is { IsEditingText: false } && StyledTextLayer is { } layer && ws.BeginTextEdit(layer);
         var edit = ws?.ActiveTextEdit;
         var before = TextOptions.Style;
+        var original = edit?.Content;
         var vm = new FontViewerViewModel(before.FontFamily, before.Face, edit is { HasSelection: true } ? edit.SelectedText : edit?.Text);
-        vm.Changed += () => TextOptions.Edit(vm.ApplyTo(before));
+        vm.Changed += () =>
+        {
+            if (edit is null) TextOptions.Edit(_ => vm.ApplyTo(before));
+            else edit.PreviewStyle(original!, vm.ApplyTo);
+        };
 
         edit?.EndStep();
         var ok = await new Views.FontViewerWindow(vm).ShowDialog<bool?>(_window);
@@ -1753,8 +1773,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (ok != true)
         {
             if (ownEdit) ws!.CancelTextEdit();
-            else if (edit is null) TextOptions.Edit(before);
-            else if (edit.Content.Style != before) edit.Undo(); // the previews are one step of the edit
+            else if (edit is null) TextOptions.Edit(_ => before);
+            else if (edit.Content != original) edit.Undo(); // the previews are one step of the edit
         }
         else if (ownEdit)
         {

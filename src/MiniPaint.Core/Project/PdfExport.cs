@@ -135,12 +135,12 @@ public static class PdfExport
             : entries.FindLastIndex(e => e.BlendMode != BlendMode.Normal) + 1;
 
     /// <summary>
-    /// A shape, or a text whose font is here, that looks the same drawn as such: nothing changes its pixels.
+    /// A shape, or a text whose fonts are here, that looks the same drawn as such: nothing changes its pixels.
     /// A photo is written as an image, at the size it has on the page: whole, it could weigh ten times more.
     /// </summary>
     private static bool IsLive(LayerNode node) =>
         node is Layer { Mask: null } layer && !LayerFilter.AnyActive(layer.Filters) &&
-        (layer is { IsShape: true, IsPhoto: false } || HasText(layer) && FontCatalog.IsInstalled(layer.Text!.Content.Style.FontFamily));
+        (layer is { IsShape: true, IsPhoto: false } || HasText(layer) && layer.Text!.Content.HasItsFonts);
 
     private static bool HasText(Layer layer) => !string.IsNullOrWhiteSpace(layer.Text?.Content.Text);
 

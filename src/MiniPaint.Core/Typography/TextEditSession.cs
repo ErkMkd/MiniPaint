@@ -4,7 +4,7 @@ using SkiaSharp;
 namespace MiniPaint.Core.Typography;
 
 /// <summary>
-/// A text layer being edited: text, caret, selection, style, box width and place, with its own
+/// A text layer being edited: text, caret, selection, styles, bullets, box width and place, with its own
 /// undo while it lasts. The layer is rendered after every change.
 /// </summary>
 public sealed class TextEditSession
@@ -21,7 +21,9 @@ public sealed class TextEditSession
     private readonly Func<Exception, bool> _failed;
     private readonly State _initial;
     private EditKind _lastEdit;
+    private StyleParts _lastStyleParts;
     private State _state;
+    private TextStyle? _chosenStyle; // for the next characters typed at the caret
     private float? _columnX;
 
     /// <param name="changed">Called after every change (text, style, place, caret).</param>
@@ -67,7 +69,7 @@ public sealed class TextEditSession
 
     // --- Text ---
 
-    /// <summary>Type or paste: replaces the selection.</summary>
+    /// <summary>Type or paste: replaces the selection, in the style shown (that of its first character).</summary>
     public void Insert(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -78,10 +80,34 @@ public sealed class TextEditSession
         Replace(SelectionStart, SelectionEnd, text, word ? EditKind.Typing : EditKind.None);
     }
 
-    /// <summary>Backspace; <paramref name="word"/> = back to the start of the word (Ctrl).</summary>
+    /// <summary>Insert characters copied from a text, with their styles and bullets.</summary>
+    public void Insert(TextContent copied)
+    {
+        ArgumentNullException.ThrowIfNull(copied);
+        if (copied.Text.Length > 0)
+            Apply(Content.Replace(SelectionStart, SelectionEnd, copied), SelectionStart + copied.Text.Length, EditKind.None);
+    }
+
+    /// <summary>The selected characters, to insert elsewhere.</summary>
+    public TextContent CopySelection() => Content.Slice(SelectionStart, SelectionEnd);
+
+    /// <summary>Start a new paragraph (Enter), in the same list; in an empty entry of a list, end the list.</summary>
+    public void NewParagraph()
+    {
+        if (!HasSelection && HasBullet && Content.IsParagraphStart(Caret) && (Caret == Text.Length || Text[Caret] == '\n'))
+            SetBullet("");
+        else
+            Insert("\n");
+    }
+
+    /// <summary>
+    /// Backspace: at the start of a list entry it first takes the bullet away.
+    /// <paramref name="word"/> = back to the start of the word (Ctrl).
+    /// </summary>
     public void Backspace(bool word = false)
     {
         if (HasSelection) DeleteSelection();
+        else if (HasBullet && Content.IsParagraphStart(Caret)) SetBullet("");
         else if (Caret > 0) Replace(word ? WordLeft(Caret) : TextLayout.PreviousPosition(Text, Caret), Caret, "", EditKind.Deleting);
     }
 
@@ -98,29 +124,112 @@ public sealed class TextEditSession
 
     private void Replace(int start, int end, string text, EditKind kind)
     {
+        // What is typed over a selection looks like its start; what is left of a deleted text, too.
+        var style = text.Length == 0 || HasSelection ? Content.StyleAt(start) : TypingStyle;
+        bool styled = text.Length > 0 || Text.AsSpan(start, end - start).ContainsAnyExcept('\n');
+        var content = Content.Replace(start, end, text, style);
         int caret = start + text.Length;
-        Apply(_state with
+
+        // A line left empty goes on in the style that was in use, not in the one of a line break nobody sees.
+        bool emptyLine = styled && content.IsParagraphStart(caret) && (caret == content.Text.Length || content.Text[caret] == '\n');
+        if (emptyLine && caret < content.Text.Length)
+            content = content.WithStyle(caret, caret + 1, _ => style);
+        Apply(content, caret, kind);
+        if (emptyLine && content == Content && style != TypingStyle)
         {
-            Content = Content with { Text = string.Concat(Text.AsSpan(0, start), text, Text.AsSpan(end)) },
-            Caret = caret,
-            Mark = caret
-        }, kind);
+            _chosenStyle = style;
+            _changed();
+        }
     }
 
+    private void Apply(TextContent content, int caret, EditKind kind) =>
+        Apply(_state with { Content = content, Caret = caret, Mark = caret }, kind);
+
     /// <summary>Line breaks as '\n', without other control characters.</summary>
-    private static string Clean(string text) => string.Concat(text
+    public static string Clean(string text) => string.Concat(text
         .Replace("\r\n", "\n").Replace('\r', '\n').Replace('\u2028', '\n').Replace('\u2029', '\n')
         .Where(c => c is '\n' or '\t' || !char.IsControl(c)));
 
-    // --- Style, width, place ---
+    // --- Style, bullets, width, place ---
 
-    public void SetStyle(TextStyle style)
+    /// <summary>The style of the next character typed at the caret.</summary>
+    public TextStyle TypingStyle => _chosenStyle?.WithLayoutOf(Content.Style) ?? Content.TypingStyleAt(Caret);
+
+    /// <summary>The different styles of what <see cref="SetStyle"/> changes.</summary>
+    public IReadOnlyList<TextStyle> CurrentStyles =>
+        HasSelection ? Content.StylesIn(SelectionStart, SelectionEnd) : [TypingStyle];
+
+    /// <summary>
+    /// Restyle the selected characters. Without a selection: the word the caret is in, or else what is
+    /// typed next. Alignment, line spacing and anti-aliasing always change for the whole text.
+    /// </summary>
+    public void SetStyle(Func<TextStyle, TextStyle> change)
     {
-        ArgumentNullException.ThrowIfNull(style);
-        style = style.Sanitized();
-        if (style != Content.Style)
-            Apply(_state with { Content = Content with { Style = style } }, EditKind.Style);
+        ArgumentNullException.ThrowIfNull(change);
+        var (start, end) = StyledRange();
+        var before = CurrentStyles[0];
+        var chosen = start == end ? change(TypingStyle).Sanitized() : null;
+
+        // One undo step while the same thing changes (dragging in the color picker).
+        var parts = Differences(before, change(before).Sanitized());
+        if (parts != _lastStyleParts) EndStep();
+        _lastStyleParts = parts;
+        SetContent(Content.WithStyle(start, end, change), EditKind.Style);
+
+        if (chosen is null || chosen == TypingStyle) return;
+        _chosenStyle = chosen == Content.TypingStyleAt(Caret) ? null : chosen;
+        _changed();
     }
+
+    /// <summary>
+    /// Show the whole text or the selection in another style, starting again from <paramref name="original"/>
+    /// each time (same text): trying several fonts leaves nothing of the ones before.
+    /// </summary>
+    public void PreviewStyle(TextContent original, Func<TextStyle, TextStyle> change)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        var (start, end) = HasSelection ? (SelectionStart, SelectionEnd) : (0, Text.Length);
+        SetContent(original.WithStyle(start, end, change), EditKind.Style);
+    }
+
+    private void SetContent(TextContent content, EditKind kind)
+    {
+        if (content != Content)
+            Apply(_state with { Content = content }, kind);
+    }
+
+    private (int Start, int End) StyledRange()
+    {
+        if (HasSelection) return (SelectionStart, SelectionEnd);
+        int caret = Caret;
+        if (caret < Text.Length && Content.IsParagraphStart(caret) && Text[caret] == '\n')
+            return (caret, caret + 1); // an empty line has the height of its line break
+        if (caret == 0 || caret == Text.Length || KindOf(Text[caret - 1]) != 1 || KindOf(Text[caret]) != 1)
+            return (caret, caret);
+        int start = caret, end = caret;
+        while (start > 0 && KindOf(Text[start - 1]) == 1) start--;
+        while (end < Text.Length && KindOf(Text[end]) == 1) end++;
+        return (start, end);
+    }
+
+    [Flags]
+    private enum StyleParts { None = 0, Family = 1, Face = 2, Size = 4, Color = 8, LetterSpacing = 16, Layout = 32 }
+
+    private static StyleParts Differences(TextStyle a, TextStyle b) =>
+        (a.FontFamily != b.FontFamily ? StyleParts.Family : a.Face != b.Face ? StyleParts.Face : 0) |
+        (a.Size != b.Size ? StyleParts.Size : 0) |
+        (a.Color != b.Color ? StyleParts.Color : 0) |
+        (a.LetterSpacing != b.LetterSpacing ? StyleParts.LetterSpacing : 0) |
+        (a.Align != b.Align || a.LineSpacing != b.LineSpacing || a.AntiAlias != b.AntiAlias ? StyleParts.Layout : 0);
+
+    /// <summary>The bullets of the selected paragraphs, or of the one the caret is in.</summary>
+    public IReadOnlyList<string> CurrentBullets => Content.BulletsIn(SelectionStart, SelectionEnd);
+
+    private bool HasBullet => Content.BulletOf(Content.ParagraphAt(Caret)).Length > 0;
+
+    /// <summary>Give those paragraphs a bullet, or none ("").</summary>
+    public void SetBullet(string bullet) =>
+        SetContent(Content.WithBullet(SelectionStart, SelectionEnd, bullet), EditKind.None);
 
     /// <summary>
     /// Drag the left or right edge of the text to a document point: the text wraps in the new width
@@ -164,6 +273,7 @@ public sealed class TextEditSession
         to.Add(_state);
         from.RemoveAt(from.Count - 1);
         EndStep();
+        _chosenStyle = null;
         Show(state, layout);
     }
 
@@ -200,6 +310,8 @@ public sealed class TextEditSession
 
     private void Show(State state, TextLayout layout)
     {
+        if (state.Caret != Caret || state.Content.Text != Text)
+            _chosenStyle = null;
         _state = state;
         Layout = layout;
         _columnX = null;
@@ -225,6 +337,7 @@ public sealed class TextEditSession
     {
         index = Math.Clamp(index, 0, Text.Length);
         EndStep();
+        _chosenStyle = null;
         _state = _state with { Caret = index, Mark = extend ? _state.Mark : index };
         _changed();
     }
@@ -254,6 +367,7 @@ public sealed class TextEditSession
     {
         EndStep();
         _columnX = null;
+        _chosenStyle = null;
         _state = _state with { Mark = start, Caret = end };
         _changed();
     }
@@ -335,7 +449,7 @@ public sealed class TextEditSession
 
     public ((double X, double Y) Top, (double X, double Y) Bottom) CaretLine()
     {
-        var (x, top, bottom) = Layout.CaretAt(Caret);
+        var (x, top, bottom) = Layout.CaretAt(Caret, _chosenStyle);
         return (ToDocument(x, top), ToDocument(x, bottom));
     }
 

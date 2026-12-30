@@ -25,7 +25,8 @@ public readonly record struct TextColor(byte R, byte G, byte B, byte A = 255)
 }
 
 /// <summary>
-/// How a text layer is set: one style for the whole layer. Sizes and spacings are in document pixels.
+/// How characters are set. Alignment, line spacing and anti-aliasing are the same for a whole text layer
+/// (see <see cref="TextContent"/>). Sizes and spacings are in document pixels.
 /// </summary>
 public sealed record TextStyle
 {
@@ -73,33 +74,20 @@ public sealed record TextStyle
         LetterSpacing = Finite(LetterSpacing, 0, -500, 500)
     };
 
+    /// <summary>This style with what holds for a whole text taken from <paramref name="other"/>.</summary>
+    internal TextStyle WithLayoutOf(TextStyle other) =>
+        Align == other.Align && LineSpacing == other.LineSpacing && AntiAlias == other.AntiAlias
+            ? this
+            : this with { Align = other.Align, LineSpacing = other.LineSpacing, AntiAlias = other.AntiAlias };
+
+    /// <summary>Size and letter spacing times <paramref name="factor"/>; null when that leaves the supported sizes.</summary>
+    internal TextStyle? Scaled(double factor)
+    {
+        double size = Size * factor;
+        if (!double.IsFinite(size) || size < MinSize || size > MaxSize) return null;
+        return this with { Size = (float)Math.Round(size, 2), LetterSpacing = (float)Math.Round(LetterSpacing * factor, 2) };
+    }
+
     private static float Finite(float value, float fallback, float min, float max) =>
         float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
-}
-
-/// <summary>What a text layer says and how it is set.</summary>
-/// <param name="Text">Lines are separated by '\n'.</param>
-/// <param name="BoxWidth">Width the text wraps in, in pixels; 0 = no wrapping (one line per '\n').</param>
-public sealed record TextContent(string Text, TextStyle Style, float BoxWidth = 0)
-{
-    public bool IsBox => BoxWidth > 0;
-
-    /// <summary>
-    /// The content scaled by <paramref name="factor"/> (size, wrapping width, letter spacing), or null
-    /// when that leaves the supported font sizes.
-    /// </summary>
-    public TextContent? Scaled(double factor)
-    {
-        double size = Style.Size * factor;
-        if (!double.IsFinite(size) || size < TextStyle.MinSize || size > TextStyle.MaxSize) return null;
-        return this with
-        {
-            Style = Style with
-            {
-                Size = (float)Math.Round(size, 2),
-                LetterSpacing = (float)Math.Round(Style.LetterSpacing * factor, 2)
-            },
-            BoxWidth = (float)(BoxWidth * factor)
-        };
-    }
 }

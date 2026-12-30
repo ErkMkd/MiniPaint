@@ -24,10 +24,11 @@ public static class ProjectSerializer
 
     /// <summary>
     /// Version 2 adds layer masks, version 3 groups and filters (a "nodes" tree instead of the flat
-    /// "layers" list), version 4 text layers, version 5 shape layers, version 6 photos and ellipses. A file is written with the
-    /// lowest version that holds it, so projects that do not use the newer features still open in older MiniPaint builds.
+    /// "layers" list), version 4 text layers, version 5 shape layers, version 6 photos and ellipses, version 7 texts with
+    /// several styles or bullets. A file is written with the lowest version that holds it, so projects that do not use
+    /// the newer features still open in older MiniPaint builds.
     /// </summary>
-    private const int FormatVersion = 6;
+    private const int FormatVersion = 7;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -56,6 +57,7 @@ public static class ProjectSerializer
             var layers = document.Layers;
             var allNodes = document.AllNodes.ToList();
             bool text = layers.Any(l => l.IsText);
+            bool richText = layers.Any(l => l.Text?.Content.IsRich == true);
             bool shape = layers.Any(l => l.IsShape);
             bool photo = layers.Any(l => l.IsPhoto || l.Shape?.Content.Kind == ShapeKind.Ellipse);
             // One file for a photo, however many layers show it.
@@ -65,8 +67,8 @@ public static class ProjectSerializer
             bool tree = text || shape || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
             var manifest = new ProjectManifest
             {
-                Version = photo ? 6 : shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
-                Name = document.Name,
+                Version = richText ? 7 : photo ? 6 : shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
+                Name = Path.GetFileNameWithoutExtension(path),
                 Width = document.Width,
                 Height = document.Height,
                 Dpi = document.Dpi == PrintSize.DefaultDpi ? null : document.Dpi,
@@ -152,7 +154,8 @@ public static class ProjectSerializer
         if (manifest.Version > FormatVersion)
             throw new InvalidOperationException($"Unsupported project version {manifest.Version}.");
 
-        var doc = new PaintDocument(manifest.Name ?? Path.GetFileNameWithoutExtension(path), manifest.Width, manifest.Height)
+        // Named after its file, which may have been renamed since it was saved.
+        var doc = new PaintDocument(Path.GetFileNameWithoutExtension(path), manifest.Width, manifest.Height)
         {
             ProjectPath = path,
             Dpi = manifest.Dpi ?? PrintSize.DefaultDpi,
@@ -493,6 +496,10 @@ public static class ProjectSerializer
         public double AnchorY { get; set; }
         /// <summary>Rotation / stretch (A, B, C, D); absent when there is none.</summary>
         public double[]? Matrix { get; set; }
+        /// <summary>The styles along the text when there are several; the values above are then those of the first one.</summary>
+        public List<TextRunManifest>? Runs { get; set; }
+        /// <summary>The bullet of each paragraph ("" = none); absent without bullets.</summary>
+        public List<string?>? Bullets { get; set; }
 
         public static TextManifest From(LayerText text)
         {
@@ -513,7 +520,9 @@ public static class ProjectSerializer
                 BoxWidth = text.Content.BoxWidth,
                 AnchorX = text.AnchorX,
                 AnchorY = text.AnchorY,
-                Matrix = FromMatrix(text.Matrix)
+                Matrix = FromMatrix(text.Matrix),
+                Runs = text.Content.Runs.Count > 0 ? text.Content.Runs.Select(TextRunManifest.From).ToList() : null,
+                Bullets = text.Content.Bullets.Count > 0 ? [.. text.Content.Bullets] : null
             };
         }
 
@@ -534,9 +543,46 @@ public static class ProjectSerializer
                 AntiAlias = AntiAlias
             };
             return new LayerText(
-                new TextContent(Content, style.Sanitized(), Math.Max(0, BoxWidth)), AnchorX, AnchorY,
+                TextContent.Create(Content, style, Runs?.Select(r => r.ToRun()), Bullets, Math.Max(0, BoxWidth)), AnchorX, AnchorY,
                 ToMatrix(Matrix));
         }
+    }
+
+    /// <summary>Characters in one style; what holds for the whole text is in <see cref="TextManifest"/>.</summary>
+    private sealed class TextRunManifest
+    {
+        public int Length { get; set; }
+        public string Font { get; set; } = "";
+        public int Weight { get; set; } = 400;
+        public int Width { get; set; } = 5;
+        public bool Italic { get; set; }
+        public float Size { get; set; } = 32;
+        /// <summary>RRGGBBAA.</summary>
+        public string? Color { get; set; }
+        public float LetterSpacing { get; set; }
+
+        public static TextRunManifest From(TextRun run) => new()
+        {
+            Length = run.Length,
+            Font = run.Style.FontFamily,
+            Weight = run.Style.Weight,
+            Width = run.Style.Width,
+            Italic = run.Style.Italic,
+            Size = run.Style.Size,
+            Color = run.Style.Color.ToHex(),
+            LetterSpacing = run.Style.LetterSpacing
+        };
+
+        public TextRun ToRun() => new(Length, new TextStyle
+        {
+            FontFamily = Font,
+            Weight = Weight,
+            Width = Width,
+            Italic = Italic,
+            Size = Size,
+            Color = TextColor.FromHex(Color),
+            LetterSpacing = LetterSpacing
+        });
     }
 
     /// <summary>The shape of a shape layer (the layer's image is its rendering).</summary>

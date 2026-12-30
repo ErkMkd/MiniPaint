@@ -614,21 +614,35 @@ public sealed class DocumentWorkspace : IDisposable
     }
 
     /// <summary>
-    /// Restyle a text layer: through the edit in progress, else as one undo step.
+    /// Restyle a text layer: what is selected in the edit in progress (see <see cref="TextEditSession.SetStyle"/>),
+    /// else the whole text as one undo step.
     /// </summary>
-    public void SetTextStyle(Layer layer, TextStyle style)
+    public void SetTextStyle(Layer layer, Func<TextStyle, TextStyle> change)
     {
         ArgumentNullException.ThrowIfNull(layer);
-        ArgumentNullException.ThrowIfNull(style);
+        ArgumentNullException.ThrowIfNull(change);
         if (ActiveTextEdit is { } session && ReferenceEquals(session.Layer, layer))
-        {
-            session.SetStyle(style);
-            return;
-        }
-        style = style.Sanitized();
-        if (layer.Text is not { } text || text.Content.Style == style || IsTransforming) return;
-        Restyle(layer, "Text Style", () => layer.SetText(
-            text.Content with { Style = style }, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix));
+            session.SetStyle(change);
+        else
+            ChangeText(layer, "Text Style", t => t.WithStyle(0, t.Text.Length, change));
+    }
+
+    /// <summary>Give the selected paragraphs of the edit in progress, else all paragraphs, a bullet or none ("").</summary>
+    public void SetTextBullet(Layer layer, string bullet)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        if (ActiveTextEdit is { } session && ReferenceEquals(session.Layer, layer))
+            session.SetBullet(bullet);
+        else
+            ChangeText(layer, "Bullets", t => t.WithBullet(0, t.Text.Length, bullet));
+    }
+
+    private void ChangeText(Layer layer, string name, Func<TextContent, TextContent> change)
+    {
+        if (layer.Text is not { } text || IsTransforming) return;
+        var content = change(text.Content);
+        if (content != text.Content)
+            Restyle(layer, name, () => layer.SetText(content, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY, text.Matrix));
     }
 
     /// <summary>

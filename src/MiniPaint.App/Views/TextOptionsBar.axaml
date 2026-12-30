@@ -52,21 +52,29 @@
               ItemsSource="{Binding Faces}" SelectedItem="{Binding Face}"
               ToolTip.Tip="Style of the font" />
     <StackPanel Orientation="Horizontal" Spacing="2">
-      <ToggleButton Content="B" FontWeight="Bold" IsChecked="{Binding IsBold}" ToolTip.Tip="Bold (Ctrl+B while typing)" />
-      <ToggleButton Content="I" FontStyle="Italic" FontFamily="Georgia" IsChecked="{Binding IsItalic}" ToolTip.Tip="Italic (Ctrl+I while typing)" />
+      <ToggleButton Content="B" FontWeight="Bold" IsChecked="{Binding IsBold}" ToolTip.Tip="Bold (Ctrl+B while typing): the selected characters, or what is typed next" />
+      <ToggleButton Content="I" FontStyle="Italic" FontFamily="Georgia" IsChecked="{Binding IsItalic}" ToolTip.Tip="Italic (Ctrl+I while typing): the selected characters, or what is typed next" />
     </StackPanel>
 
     <StackPanel Orientation="Horizontal" Spacing="6">
       <TextBlock Classes="label" Text="Size" />
-      <NumericUpDown Width="126" Minimum="1" Maximum="2000" Increment="1" FormatString="0.##"
-                     Value="{Binding Size}" ToolTip.Tip="Font size in points, at the document's resolution (1 point = 1 pixel at 72 dpi)" />
+      <NumericUpDown x:Name="SizeBox" Width="126" Minimum="1" Maximum="2000" FormatString="0.##"
+                     Increment="{x:Static vm:TextOptionsViewModel.SizeStep}" Value="{Binding Size}"
+                     ToolTip.Tip="Font size in points, at the document's resolution (1 point = 1 pixel at 72 dpi). Empty when the selection has several: the arrows then change each of them" />
       <TextBlock Classes="label" Text="pt" />
     </StackPanel>
 
     <!-- Saturation × brightness square: with the default hue square, picking a hue from black stays black. -->
-    <ColorPicker Color="{Binding Color}" VerticalAlignment="Center" Height="32"
-                 ColorSpectrumComponents="SaturationValue"
-                 ToolTip.Tip="Text color" />
+    <Panel>
+      <ColorPicker x:Name="ColorBox" Color="{Binding Color}" VerticalAlignment="Center" Height="32"
+                   ColorSpectrumComponents="SaturationValue"
+                   ToolTip.Tip="Text color" />
+      <!-- Covers the sample when the selection has several colors, like the empty boxes for the other values. -->
+      <Border IsVisible="{Binding HasSeveralColors}" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Center"
+              Width="30" Height="30" CornerRadius="3,0,0,3" Background="#1E1E1E">
+        <TextBlock Text="…" Foreground="#EEE" HorizontalAlignment="Center" VerticalAlignment="Center" />
+      </Border>
+    </Panel>
 
     <StackPanel Orientation="Horizontal" Spacing="2">
       <ToggleButton IsChecked="{Binding IsLeft}" ToolTip.Tip="Align left">
@@ -83,13 +91,25 @@
       </ToggleButton>
     </StackPanel>
 
+    <StackPanel Orientation="Horizontal" Spacing="2" IsEnabled="{Binding HasText}">
+      <ToggleButton IsChecked="{Binding IsBulleted}"
+                    ToolTip.Tip="Bullets on the selected paragraphs (Ctrl+Shift+L while typing). Enter goes to the next entry, Enter again or Backspace ends the list">
+        <Path Classes="align" Data="M0,1.5 H2 M4.5,1.5 H14 M0,6 H2 M4.5,6 H14 M0,10.5 H2 M4.5,10.5 H14" />
+      </ToggleButton>
+      <ComboBox Width="58" VerticalAlignment="Center" DropDownClosed="OnDropDownClosed"
+                ItemsSource="{x:Static vm:TextOptionsViewModel.BulletMarks}" SelectedItem="{Binding BulletMark}"
+                PlaceholderText="{Binding NextBullet}"
+                ToolTip.Tip="Kind of bullet (grayed: the one the button gives)" />
+    </StackPanel>
+
     <StackPanel Orientation="Horizontal" Spacing="6">
       <TextBlock Classes="label" Text="Lines" />
       <NumericUpDown Width="112" Minimum="0.1" Maximum="10" Increment="0.05" FormatString="0.##"
                      Value="{Binding LineSpacing}"
                      ToolTip.Tip="Line spacing (1 = the font's own)" />
       <TextBlock Classes="label" Text="Letters" />
-      <NumericUpDown Width="112" Minimum="-500" Maximum="500" Increment="0.5" FormatString="0.##"
+      <NumericUpDown x:Name="LetterSpacingBox" Width="112" Minimum="-500" Maximum="500" FormatString="0.##"
+                     Increment="{x:Static vm:TextOptionsViewModel.LetterSpacingStep}"
                      Value="{Binding LetterSpacing}"
                      ToolTip.Tip="Extra space between letters, in points" />
     </StackPanel>

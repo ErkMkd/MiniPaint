@@ -150,7 +150,7 @@ public sealed class Layer : LayerNode
         }
         if (original is not LayerText text) return;
         var (content, matrix) = TextMatrix.Fold(text.Content, text.Matrix.Then(change));
-        if (FontCatalog.IsInstalled(content.Style.FontFamily))
+        if (content.HasItsFonts)
             SetText(content, anchorX, anchorY, matrix);
         else
             Drawing = new LayerText(content, anchorX - OffsetX, anchorY - OffsetY, matrix);

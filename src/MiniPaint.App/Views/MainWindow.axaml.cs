@@ -57,8 +57,6 @@ public partial class MainWindow : Window
         Canvas.TransformModeChanged += () => Vm.SyncTransformUi();
         Canvas.ObjectSelectionRequested += (prompt, mode) => _ = Vm.ObjectSelectAsync(prompt, mode);
         Canvas.MaskStrokeFinished += () => Vm.OnMaskStrokeFinished();
-        Canvas.BoldToggled += () => Vm.TextOptions.IsBold = !Vm.TextOptions.IsBold;
-        Canvas.ItalicToggled += () => Vm.TextOptions.IsItalic = !Vm.TextOptions.IsItalic;
         Vm.TextActionRequested += action => Canvas.RunTextAction(action);
         Vm.CanvasFocusRequested += () => Canvas.Focus();
         Canvas.ShapePicked += () => Vm.ShowPickedShape();
@@ -189,7 +187,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (ctrl && alt && e.Key == Key.T) { vm.SetToolSelectionEditCommand.Execute(null); e.Handled = true; }
+        // Shortcuts of the text on the canvas; here, they also work with the focus in its options bar.
+        if (ctrl && !alt && vm.ActiveWorkspace?.IsEditingText == true && ToggleTextOption(vm.TextOptions, e.Key, e.KeyModifiers.HasFlag(KeyModifiers.Shift)))
+        { e.Handled = true; }
+        else if (ctrl && alt && e.Key == Key.T) { vm.SetToolSelectionEditCommand.Execute(null); e.Handled = true; }
         else if (ctrl && alt && e.Key == Key.I) { vm.ImageSizeCommand.Execute(null); e.Handled = true; }
         else if (ctrl && alt && e.Key == Key.C) { vm.CanvasSizeCommand.Execute(null); e.Handled = true; }
         else if (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.I)
@@ -230,6 +231,17 @@ public partial class MainWindow : Window
         else if (e.Key == Key.H && !vm.IsTransforming) { vm.SetToolPanCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.B && !typing && !ctrl && !vm.IsTransforming) { vm.SetToolMaskBrushCommand.Execute(null); e.Handled = true; }
         else if (e.Key == Key.X && !typing && !ctrl && vm.IsMaskBrushTool) { vm.SwapMaskBrushColorCommand.Execute(null); e.Handled = true; }
+    }
+
+    private static bool ToggleTextOption(TextOptionsViewModel text, Key key, bool shift)
+    {
+        switch (key)
+        {
+            case Key.B when !shift: text.IsBold = !text.IsBold; return true;
+            case Key.I when !shift: text.IsItalic = !text.IsItalic; return true;
+            case Key.L when shift: text.IsBulleted = !text.IsBulleted; return true;
+            default: return false;
+        }
     }
 
     /// <summary>

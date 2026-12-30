@@ -242,10 +242,6 @@ public sealed partial class ImageCanvas : Control
     public event Action? StatusChanged;
     public event Action? TransformModeChanged;
 
-    /// <summary>A keyboard shortcut asked for another text style (Ctrl+B, Ctrl+I).</summary>
-    public event Action? BoldToggled;
-    public event Action? ItalicToggled;
-
     /// <summary>Object Selection: a click (point) or dragged box, and how to combine the result.</summary>
     public event Action<SamPrompt, SelectionCombineMode>? ObjectSelectionRequested;
 
@@ -1607,7 +1603,7 @@ public sealed partial class ImageCanvas : Control
             case Key.Tab when !ctrl && !alt: text.Insert("\t"); return true;
             case Key.Enter when ctrl:
             case Key.Escape: ws.CommitTextEdit(); return true;
-            case Key.Enter: text.Insert("\n"); return true;
+            case Key.Enter: text.NewParagraph(); return true;
         }
         if (!ctrl) return false;
         switch (e.Key)
@@ -1619,8 +1615,6 @@ public sealed partial class ImageCanvas : Control
             case Key.Z when shift: text.Redo(); return true;
             case Key.Z: text.Undo(); return true;
             case Key.Y: text.Redo(); return true;
-            case Key.B: BoldToggled?.Invoke(); return true;
-            case Key.I when !shift: ItalicToggled?.Invoke(); return true;
             default: return false;
         }
     }
@@ -1635,10 +1629,27 @@ public sealed partial class ImageCanvas : Control
         base.OnTextInput(e);
     }
 
+    /// <summary>
+    /// The characters last copied, with their styles and bullets (the clipboard itself only gets the plain
+    /// text), and the resolution of their document. Shared by all the documents.
+    /// </summary>
+    private static (TextContent Text, double Dpi)? _copiedText;
+
+    /// <summary>Paste with styles what was copied here, else plain text.</summary>
+    private static void PasteText(DocumentWorkspace ws, TextEditSession text, string pasted)
+    {
+        if (_copiedText is not { } copied || copied.Text.Text != TextEditSession.Clean(pasted))
+            text.Insert(pasted);
+        else if (copied.Dpi == ws.Document.Dpi)
+            text.Insert(copied.Text);
+        else
+            text.Insert(copied.Text.Scaled(ws.Document.Dpi / copied.Dpi) ?? copied.Text); // same size in points
+    }
+
     /// <summary>Clipboard and selection commands on the text being edited.</summary>
     public async void RunTextAction(TextEditAction action)
     {
-        if (Workspace?.ActiveTextEdit is not { } text) return;
+        if (Workspace is not { ActiveTextEdit: { } text } ws) return;
         try
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
@@ -1648,6 +1659,7 @@ public sealed partial class ImageCanvas : Control
                     text.SelectAll();
                     break;
                 case TextEditAction.Copy or TextEditAction.Cut when text.HasSelection && clipboard is not null:
+                    _copiedText = (text.CopySelection(), ws.Document.Dpi);
                     await clipboard.SetTextAsync(text.SelectedText);
                     // Here and below: the edit may have ended while the clipboard was busy.
                     if (action == TextEditAction.Cut && ReferenceEquals(Workspace?.ActiveTextEdit, text))
@@ -1655,7 +1667,7 @@ public sealed partial class ImageCanvas : Control
                     break;
                 case TextEditAction.Paste when clipboard is not null:
                     if (await clipboard.TryGetTextAsync() is { Length: > 0 } pasted && ReferenceEquals(Workspace?.ActiveTextEdit, text))
-                        text.Insert(pasted);
+                        PasteText(ws, text, pasted);
                     break;
             }
         }

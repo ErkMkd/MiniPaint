@@ -67,7 +67,7 @@ public readonly record struct DocBox(double Left, double Top, double Right, doub
         }
 
         // Without its font, a text is only the pixels it was saved with.
-        if (layer.Text is { } text && FontCatalog.IsInstalled(text.Content.Style.FontFamily))
+        if (layer.Text is { } text && text.Content.HasItsFonts)
         {
             return Around(
                 TextLayout.Create(text.Content).Frame, text.Matrix, layer.OffsetX + text.AnchorX, layer.OffsetY + text.AnchorY);
