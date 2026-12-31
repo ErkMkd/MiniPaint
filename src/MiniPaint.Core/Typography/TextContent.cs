@@ -31,8 +31,8 @@ public sealed record TextContent(string Text, TextStyle Style, float BoxWidth = 
     /// <summary>The styles along the text, even when there is only one.</summary>
     public IEnumerable<TextRun> AllRuns => Runs.Count > 0 ? Runs : [new TextRun(Text.Length, Style)];
 
-    /// <summary>False when a font it uses is not on this computer.</summary>
-    public bool HasItsFonts => AllRuns.All(r => FontCatalog.IsInstalled(r.Style.FontFamily));
+    /// <summary>False when a font it uses is neither on this computer nor in the document.</summary>
+    public bool HasItsFonts => AllRuns.All(r => FontCatalog.IsAvailable(r.Style.FontFamily));
 
     /// <summary>A text from its parts, put right where they do not match (as in a damaged file).</summary>
     /// <param name="style">Style without runs; its alignment, spacing and anti-aliasing hold for all runs.</param>
@@ -43,6 +43,15 @@ public sealed record TextContent(string Text, TextStyle Style, float BoxWidth = 
         ArgumentNullException.ThrowIfNull(style);
         return Build(text, style.Sanitized(), (runs ?? []).Select(r => r with { Style = r.Style.Sanitized() }),
             (bullets ?? []).Select(CleanBullet), boxWidth);
+    }
+
+    /// <summary>The same text with some fonts under another name.</summary>
+    internal TextContent WithFontNames(IReadOnlyDictionary<string, string> names)
+    {
+        return Build(Text, Rename(Style), AllRuns.Select(r => r with { Style = Rename(r.Style) }), Bullets, BoxWidth);
+
+        TextStyle Rename(TextStyle style) =>
+            names.TryGetValue(style.FontFamily, out var name) && name != style.FontFamily ? style with { FontFamily = name } : style;
     }
 
     /// <summary>The same text with every style in its valid range.</summary>

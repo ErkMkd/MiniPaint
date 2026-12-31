@@ -19,6 +19,7 @@ using MiniPaint.Core.Selection;
 using MiniPaint.Core.Shapes;
 using MiniPaint.Core.Typography;
 using MiniPaint.Inpainting;
+using MiniPaint.PdfImport;
 using MiniPaint.Segmentation;
 
 namespace MiniPaint.App.ViewModels;
@@ -322,6 +323,25 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] public partial bool ShowGuides { get; set; } = true;
     [ObservableProperty] public partial bool SnapEnabled { get; set; } = true;
 
+    /// <summary>The Move tool picks what is clicked on the canvas.</summary>
+    [ObservableProperty] public partial bool AutoSelect { get; set; } = true;
+
+    /// <summary>…and takes its whole group.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AutoSelectsLayer))]
+    public partial bool AutoSelectGroups { get; set; }
+
+    public bool AutoSelectsLayer
+    {
+        get => !AutoSelectGroups;
+        set => AutoSelectGroups = !value;
+    }
+
+    partial void OnAutoSelectChanged(bool value) => UpdateStatus();
+
+    /// <summary>Another layer was chosen: the canvas shows which.</summary>
+    public event Action? ActiveLayerChanged;
+
     /// <summary>The guide being dragged on the canvas (no position: off the page), shown in the status bar.</summary>
     public (bool IsVertical, int? Position)? DraggedGuide { get; set; }
 
@@ -496,6 +516,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         SelectedBlendOption = BlendModeNames.GetOption(value.BlendMode);
         TransformOpacity = value.Opacity;
         SyncToolOptions();
+        ActiveLayerChanged?.Invoke();
         // No InvalidateComposite: the active layer does not change the merged image, and
         // recompositing here re-ran the whole pipeline (dither included) on every UI refresh.
         UpdateStatus();
@@ -699,7 +720,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                     : CurrentTool == CanvasTool.Photo
                     ? DescribePhotoTool()
                     : CurrentTool == CanvasTool.MoveLayer
-                    ? "Drag to move · arrows: 1 px, Shift+arrows: 10 px · drag a guide to move it, off the page to remove it"
+                    ? (ws.Selection.HasSelection ? "Drag to move" : AutoSelect ? "Click to select, drag to move · Ctrl+drag: the active layer" : "Drag to move the active layer · Ctrl+click selects") +
+                      " · arrows: 1 px (Shift: 10) · guides: drag off the page to remove"
                     : CurrentTool == CanvasTool.MaskBrush && ws.Document.ActiveNode is LayerGroup
                     ? "Mask Brush paints a layer's mask — select a layer, not a group"
                     : ws.Document.IsDirty ? "Modified" : "Saved");
@@ -712,28 +734,33 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (_window is null) return;
         var files = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Open Image or Project",
+            Title = "Open",
             AllowMultiple = true,
             FileTypeFilter =
             [
-                new FilePickerFileType("Images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.iff", "*.ilbm", "*.lbm"] },
+                new FilePickerFileType("Images, PDF and projects")
+                {
+                    Patterns = ["*.png", "*.jpg", "*.jpeg", "*.iff", "*.ilbm", "*.lbm", "*.pdf", "*.ai", "*.minipaint"]
+                },
+                new FilePickerFileType("PDF and Illustrator") { Patterns = ["*.pdf", "*.ai"] },
                 new FilePickerFileType("IFF ILBM") { Patterns = ["*.iff", "*.ilbm", "*.lbm"] },
                 new FilePickerFileType("MiniPaint Project") { Patterns = ["*.minipaint"] },
                 new FilePickerFileType("All") { Patterns = ["*.*"] }
             ]
         });
 
-        OpenPaths(files.Select(f => f.TryGetLocalPath()).OfType<string>());
+        await OpenPathsAsync(files.Select(f => f.TryGetLocalPath()).OfType<string>());
     }
 
     /// <summary>
-    /// Open local image / IFF / .minipaint paths (File → Open and drag-and-drop).
+    /// Open local image / IFF / PDF / .minipaint paths (File → Open and drag-and-drop).
     /// </summary>
-    public void OpenPaths(IEnumerable<string?> paths)
+    public async Task OpenPathsAsync(IEnumerable<string?> paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
         bool opened = false;
-        foreach (var path in paths)
+        string? message = null;
+        foreach (var path in paths.ToList())
         {
             if (string.IsNullOrWhiteSpace(path) || !IsSupportedOpenPath(path))
                 continue;
@@ -743,19 +770,56 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 AppLog.Info($"Opening: {path}");
                 if (path.EndsWith(ProjectSerializer.Extension, StringComparison.OrdinalIgnoreCase))
                     _manager.OpenProject(path);
+                else if (PdfImporter.IsSupported(path))
+                    message = await OpenPdfAsync(path);
                 else
                     _manager.OpenImage(path);
                 opened = true;
             }
+            catch (PdfImportException ex)
+            {
+                AppLog.Error($"Failed to open {path}", ex);
+                message = $"{Path.GetFileName(path)}: {ex.Message}";
+            }
             catch (Exception ex)
             {
                 AppLog.Error($"Failed to open {path}", ex);
-                StatusText = $"Failed to open {Path.GetFileName(path)} — see log";
+                message = $"Failed to open {Path.GetFileName(path)} — see log";
             }
         }
 
         if (opened)
             FitRequested?.Invoke();
+        if (message is not null)
+            StatusText = message;
+    }
+
+    /// <summary>Each page in its own tab, the first one in front. Returns what there is to know about the result.</summary>
+    private async Task<string> OpenPdfAsync(string path)
+    {
+        StatusText = $"Opening {Path.GetFileName(path)}…";
+        var result = await Task.Run(() => PdfImporter.Load(path));
+        DocumentWorkspace? first = null;
+        foreach (var page in result.Pages)
+        {
+            var ws = _manager.OpenDocument(page);
+            first ??= ws;
+        }
+        if (first is not null && result.Pages.Count > 1)
+            _manager.Activate(first);
+
+        AppLog.Info($"Opened PDF: {path} pages={result.Pages.Count}/{result.PageCount} texts={result.Texts} hidden texts={result.HiddenTexts} " +
+                    $"embedded fonts=[{string.Join(", ", result.EmbeddedFonts)}] replaced fonts=[{string.Join(", ", result.ReplacedFonts)}]");
+        var notes = new List<string> { result.Texts == 1 ? "1 text to edit" : $"{result.Texts} texts to edit" };
+        if (result.EmbeddedFonts.Count > 0)
+            notes.Add($"not installed: {string.Join(", ", result.EmbeddedFonts)} (the letters of the file are used)");
+        if (result.ReplacedFonts.Count > 0)
+            notes.Add($"replaced by {FontCatalog.DefaultFamily}: {string.Join(", ", result.ReplacedFonts)}");
+        if (result.HiddenTexts > 0)
+            notes.Add($"{result.HiddenTexts} hidden left out");
+        if (result.Pages.Count < result.PageCount)
+            notes.Add($"first {result.Pages.Count} pages of {result.PageCount}");
+        return $"Opened {Path.GetFileName(path)} — {string.Join(" · ", notes)}";
     }
 
     public static bool IsSupportedOpenPath(string path)
@@ -767,6 +831,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                || ext.Equals(".iff", StringComparison.OrdinalIgnoreCase)
                || ext.Equals(".ilbm", StringComparison.OrdinalIgnoreCase)
                || ext.Equals(".lbm", StringComparison.OrdinalIgnoreCase)
+               || PdfImporter.IsSupported(path)
                || ext.Equals(ProjectSerializer.Extension, StringComparison.OrdinalIgnoreCase);
     }
 

@@ -1,7 +1,8 @@
 # Third-party notices
 
 MiniPaint itself is MIT licensed (see LICENSE). **Object Selection** and **Content-Aware Fill** run
-AI models locally with the components below; their notices are reproduced here as their licenses require.
+AI models locally, and **PDF files** are opened, with the components below; their notices are reproduced
+here as their licenses require.
 
 ## MobileSAM model weights
 
@@ -38,6 +39,16 @@ AI models locally with the components below; their notices are reproduced here a
 - Project: <https://github.com/microsoft/onnxruntime> (NuGet `Microsoft.ML.OnnxRuntime`)
 - Copyright (c) Microsoft Corporation
 - License: MIT License (text below)
+
+## PDFium (opening PDF and Illustrator files)
+
+- Project: PDFium — <https://pdfium.googlesource.com/pdfium/>
+- Copyright 2014 The PDFium Authors
+- License: Apache License 2.0 and BSD 3-Clause; the libraries built into it (FreeType, HarfBuzz, ICU, libjpeg-turbo,
+  Little CMS, OpenJPEG, zlib and others) keep their own licenses. All of them are in `licenses/pdfium/`
+- Binaries: <https://github.com/bblanchon/pdfium-binaries> (NuGet `bblanchon.PDFium.Win32` 162.0.8244),
+  Copyright 2014-2025 Benoit Blanchon, MIT License
+- File: `pdfium.dll`
 
 ---
 

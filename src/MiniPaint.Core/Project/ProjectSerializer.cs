@@ -16,7 +16,8 @@ namespace MiniPaint.Core.Project;
 /// Native .minipaint format: ZIP containing manifest.json + layer_N.png files (+ mask_N.png,
 /// grayscale, for layers with a mask). Preserves layers, offsets, opacity, blend mode,
 /// visibility, layer masks, groups, filters, editable text and shapes, and document dimensions. The photos
-/// of photo layers are in photos/, as the files they came from.
+/// of photo layers are in photos/, as the files they came from; fonts that came with the document (from a PDF)
+/// are in fonts/.
 /// </summary>
 public static class ProjectSerializer
 {
@@ -25,10 +26,10 @@ public static class ProjectSerializer
     /// <summary>
     /// Version 2 adds layer masks, version 3 groups and filters (a "nodes" tree instead of the flat
     /// "layers" list), version 4 text layers, version 5 shape layers, version 6 photos and ellipses, version 7 texts with
-    /// several styles or bullets. A file is written with the lowest version that holds it, so projects that do not use
+    /// several styles or bullets, version 8 fonts that are not installed. A file is written with the lowest version that holds it, so projects that do not use
     /// the newer features still open in older MiniPaint builds.
     /// </summary>
-    private const int FormatVersion = 7;
+    private const int FormatVersion = 8;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -64,16 +65,21 @@ public static class ProjectSerializer
             var photos = layers.Select(l => l.Shape?.Content.Photo?.Photo).OfType<Photo>().Distinct()
                 .Select((p, i) => (Photo: p, File: $"photos/photo_{i:D3}{p.Extension}"))
                 .ToDictionary(p => p.Photo, p => p.File);
+            var fonts = layers.Select(l => l.Text?.Content).OfType<TextContent>()
+                .SelectMany(t => t.AllRuns.Select(r => r.Style.FontFamily)).Distinct(StringComparer.OrdinalIgnoreCase)
+                .SelectMany(FontCatalog.EmbeddedFiles)
+                .Select((f, i) => (Font: f, File: $"fonts/font_{i:D3}.ttf")).ToList();
             bool tree = text || shape || allNodes.Any(n => n is LayerGroup || n.Filters.Count > 0);
             var manifest = new ProjectManifest
             {
-                Version = richText ? 7 : photo ? 6 : shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
+                Version = fonts.Count > 0 ? 8 : richText ? 7 : photo ? 6 : shape ? 5 : text ? 4 : tree ? 3 : layers.Any(l => l.HasMask) ? 2 : 1,
                 Name = Path.GetFileNameWithoutExtension(path),
                 Width = document.Width,
                 Height = document.Height,
                 Dpi = document.Dpi == PrintSize.DefaultDpi ? null : document.Dpi,
                 VerticalGuides = GuidePositions(document, vertical: true),
                 HorizontalGuides = GuidePositions(document, vertical: false),
+                Fonts = fonts.Count > 0 ? fonts.Select(f => FontManifest.From(f.Font, f.File)).ToList() : null,
                 ActiveLayerIndex = tree
                     ? allNodes.FindIndex(n => n.Id == document.ActiveLayerId)
                     : IndexOf(layers, document.ActiveLayerId),
@@ -118,6 +124,12 @@ public static class ProjectSerializer
                     using var gray = MaskToGray(mask, layer.Pixels.Width, layer.Pixels.Height);
                     ImageCodec.SavePng(gray, maskStream);
                 }
+            }
+
+            foreach (var (font, file) in fonts)
+            {
+                using var fontStream = zip.CreateEntry(file, CompressionLevel.Optimal).Open();
+                fontStream.Write(font.File.Span);
             }
 
             foreach (var (image, file) in photos)
@@ -166,9 +178,9 @@ public static class ProjectSerializer
 
         if (manifest.Nodes is { } nodes)
         {
-            var photos = new Dictionary<string, Photo?>();
+            var media = new Media(LoadFonts(zip, manifest.Fonts));
             foreach (var node in nodes)
-                doc.AddNode(LoadNode(zip, node, photos), doc.Root);
+                doc.AddNode(LoadNode(zip, node, media), doc.Root);
         }
         else
         {
@@ -184,7 +196,7 @@ public static class ProjectSerializer
                     OffsetY = layerInfo.OffsetY,
                     File = layerInfo.File,
                     Mask = layerInfo.Mask
-                }, photos: []));
+                }, new Media(new Dictionary<string, string>())));
             }
         }
 
@@ -307,11 +319,32 @@ public static class ProjectSerializer
         return list;
     }
 
-    /// <param name="photos">Photos already read, by file: layers can share one.</param>
-    private static LayerNode LoadNode(ZipArchive zip, NodeManifest info, Dictionary<string, Photo?> photos)
+    /// <summary>What layers share while a project is read.</summary>
+    /// <param name="FontNames">The names its fonts go by here (see <see cref="FontCatalog.AddEmbedded"/>).</param>
+    private sealed record Media(IReadOnlyDictionary<string, string> FontNames)
+    {
+        /// <summary>Photos already read, by file.</summary>
+        public Dictionary<string, Photo?> Photos { get; } = new();
+    }
+
+    private static IReadOnlyDictionary<string, string> LoadFonts(ZipArchive zip, List<FontManifest>? fonts)
+    {
+        var files = new List<EmbeddedFont>();
+        foreach (var font in fonts ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(font.Family) || zip.GetEntry(font.File) is not { } entry) continue;
+            using var stream = entry.Open();
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            files.Add(new EmbeddedFont(font.Family, new FontFace(font.Weight, font.Width, font.Italic), ms.ToArray()));
+        }
+        return FontCatalog.AddEmbedded(files);
+    }
+
+    private static LayerNode LoadNode(ZipArchive zip, NodeManifest info, Media media)
     {
         if (info.Type != "group")
-            return LoadLayer(zip, info, photos);
+            return LoadLayer(zip, info, media);
 
         BlendModeNames.TryParse(info.BlendMode, out var blendMode);
         var group = new LayerGroup(info.Name)
@@ -323,11 +356,11 @@ public static class ProjectSerializer
             Filters = LoadFilters(info.Filters)
         };
         foreach (var child in info.Children ?? [])
-            group.Insert(group.Children.Count, LoadNode(zip, child, photos));
+            group.Insert(group.Children.Count, LoadNode(zip, child, media));
         return group;
     }
 
-    private static Layer LoadLayer(ZipArchive zip, NodeManifest info, Dictionary<string, Photo?> photos)
+    private static Layer LoadLayer(ZipArchive zip, NodeManifest info, Media media)
     {
         if (info.File is not { } file)
             throw new InvalidOperationException($"Layer '{info.Name}' has no image file.");
@@ -348,7 +381,10 @@ public static class ProjectSerializer
             layer.SetMask(GrayToMask(gray));
         }
         // The saved image is shown as is (the font may be missing here); it is drawn again when edited.
-        layer.RestoreDrawing((LayerDrawing?)info.Text?.ToLayerText() ?? info.Shape?.ToLayerShape(file => LoadPhoto(zip, file, photos)));
+        var text = info.Text?.ToLayerText();
+        if (text is not null)
+            text = text with { Content = text.Content.WithFontNames(media.FontNames) };
+        layer.RestoreDrawing((LayerDrawing?)text ?? info.Shape?.ToLayerShape(file => LoadPhoto(zip, file, media.Photos)));
         return layer;
     }
 
@@ -439,6 +475,9 @@ public static class ProjectSerializer
         public List<int>? VerticalGuides { get; set; }
         public List<int>? HorizontalGuides { get; set; }
 
+        /// <summary>Fonts that are not installed, with the characters the document came with.</summary>
+        public List<FontManifest>? Fonts { get; set; }
+
         public int ActiveLayerIndex { get; set; }
         public string? ColorMode { get; set; }
         public int? ColorCount { get; set; }
@@ -453,6 +492,24 @@ public static class ProjectSerializer
 
         /// <summary>Version 3 on: the layer tree, bottom → top (ActiveLayerIndex counts its entries depth-first).</summary>
         public List<NodeManifest>? Nodes { get; set; }
+    }
+
+    private sealed class FontManifest
+    {
+        public string Family { get; set; } = "";
+        public int Weight { get; set; } = 400;
+        public int Width { get; set; } = 5;
+        public bool Italic { get; set; }
+        public string File { get; set; } = "";
+
+        public static FontManifest From(EmbeddedFont font, string file) => new()
+        {
+            Family = font.Family,
+            Weight = font.Face.Weight,
+            Width = font.Face.Width,
+            Italic = font.Face.Italic,
+            File = file
+        };
     }
 
     private sealed class NodeManifest

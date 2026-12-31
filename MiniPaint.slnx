@@ -3,11 +3,13 @@
     <Project Path="src/MiniPaint.App/MiniPaint.App.csproj" />
     <Project Path="src/MiniPaint.Core/MiniPaint.Core.csproj" />
     <Project Path="src/MiniPaint.Inpainting/MiniPaint.Inpainting.csproj" />
+    <Project Path="src/MiniPaint.PdfImport/MiniPaint.PdfImport.csproj" />
     <Project Path="src/MiniPaint.Segmentation/MiniPaint.Segmentation.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MiniPaint.Core.Tests/MiniPaint.Core.Tests.csproj" />
     <Project Path="tests/MiniPaint.Inpainting.Tests/MiniPaint.Inpainting.Tests.csproj" />
+    <Project Path="tests/MiniPaint.PdfImport.Tests/MiniPaint.PdfImport.Tests.csproj" />
     <Project Path="tests/MiniPaint.Segmentation.Tests/MiniPaint.Segmentation.Tests.csproj" />
   </Folder>
 </Solution>

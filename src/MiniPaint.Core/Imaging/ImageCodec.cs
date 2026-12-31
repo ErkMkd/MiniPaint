@@ -195,7 +195,7 @@ public static class ImageCodec
     }
 
     /// <summary>Straight-alpha RGBA over opaque white; output alpha is 255.</summary>
-    internal static void FlattenOntoWhite(ReadOnlySpan<byte> src, Span<byte> dst)
+    public static void FlattenOntoWhite(ReadOnlySpan<byte> src, Span<byte> dst)
     {
         for (int i = 0; i < src.Length; i += 4)
         {

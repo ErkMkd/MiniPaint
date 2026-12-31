@@ -196,7 +196,7 @@
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
             <Image Source="/Assets/Icons/selection-edit.png" Width="28" Height="28" Stretch="Uniform" />
           </Button>
-          <Button ToolTip.Tip="Move (M) — moves selection pixels when a selection exists; otherwise moves the layer or group · arrow keys: 1 pixel (Shift: 10) · Shift+drag: one direction · also moves guides"
+          <Button ToolTip.Tip="Move (M) — click an element to select it, drag to move it (Auto-Select); with a selection, moves its pixels · arrow keys: 1 pixel (Shift: 10) · Shift+drag: one direction · also moves guides"
                   Command="{Binding SetToolMoveCommand}"
                   Background="{Binding CurrentTool, Converter={x:Static ctrl:ToolHighlightConverter.Instance}, ConverterParameter=MoveLayer}"
                   HorizontalAlignment="Stretch" Height="44" Padding="6">
@@ -434,6 +434,12 @@
                 <Setter Property="Height" Value="14" />
               </Style>
             </StackPanel.Styles>
+            <CheckBox Content="Auto-Select" IsChecked="{Binding AutoSelect}" Focusable="False" VerticalAlignment="Center"
+                      ToolTip.Tip="A click on the canvas selects what is there (hold Ctrl for the opposite). Not with a selection: its pixels are moved" />
+            <RadioButton GroupName="AutoSelectKind" Content="Layer" IsChecked="{Binding AutoSelectsLayer}" IsEnabled="{Binding AutoSelect}"
+                         Focusable="False" VerticalAlignment="Center" Margin="6,0,0,0" ToolTip.Tip="Select the layer that is clicked" />
+            <RadioButton GroupName="AutoSelectKind" Content="Group" IsChecked="{Binding AutoSelectGroups}" IsEnabled="{Binding AutoSelect}"
+                         Focusable="False" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip.Tip="Select the whole group of what is clicked" />
             <TextBlock Text="Align" VerticalAlignment="Center" FontSize="11" Foreground="#AAA" Margin="0,0,4,0"
                        ToolTip.Tip="With the page, or with the selection when there is one" />
             <Button CommandParameter="{x:Static layout:AlignEdge.Left}" ToolTip.Tip="Align left (on the page, or on the selection)">
@@ -465,6 +471,8 @@
           <ctrl:ImageCanvas x:Name="Canvas" Grid.Row="1" Grid.Column="1"
                             ShowGuides="{Binding ShowGuides, Mode=TwoWay}"
                             SnapEnabled="{Binding SnapEnabled}"
+                            AutoSelect="{Binding AutoSelect}"
+                            AutoSelectGroups="{Binding AutoSelectGroups}"
                             Workspace="{Binding ActiveWorkspace}"
                             Tool="{Binding CurrentTool}"
                             SelectionMode="{Binding SelectionMode}"

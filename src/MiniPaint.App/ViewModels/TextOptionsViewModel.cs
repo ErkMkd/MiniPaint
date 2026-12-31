@@ -16,6 +16,8 @@ public partial class TextOptionsViewModel : ViewModelBase
     public const decimal SizeStep = 1, LetterSpacingStep = 0.5m;
 
     private bool _loading;
+    private bool _listsChange;
+    private IReadOnlyList<string> _families = FontCatalog.Families;
     private IReadOnlyList<TextStyle> _styles = [new TextStyle()];
     private IReadOnlyList<string> _bullets = [];
     private string _lastBullet = BulletMarks[0];
@@ -37,7 +39,7 @@ public partial class TextOptionsViewModel : ViewModelBase
     /// <summary>Resolution of the document (see <see cref="SetDpi"/>).</summary>
     public double Dpi { get; private set; } = PrintSize.DefaultDpi;
 
-    public IReadOnlyList<string> Families => FontCatalog.Families;
+    public IReadOnlyList<string> Families => _families;
 
     /// <summary>Styles of the chosen family (Light, Regular, Bold Italic…).</summary>
     [ObservableProperty] public partial IReadOnlyList<FontFace> Faces { get; private set; }
@@ -47,6 +49,9 @@ public partial class TextOptionsViewModel : ViewModelBase
 
     /// <summary>Set when the text uses a font this computer does not have.</summary>
     [ObservableProperty] public partial string? MissingFont { get; private set; }
+
+    /// <summary>What that means for the text.</summary>
+    [ObservableProperty] public partial string? MissingFontHelp { get; private set; }
 
     /// <summary>There is a text to give bullets to.</summary>
     [ObservableProperty] public partial bool HasText { get; private set; }
@@ -108,11 +113,21 @@ public partial class TextOptionsViewModel : ViewModelBase
         {
             bool newFamily = styles[0].FontFamily != Style.FontFamily;
             _styles = styles;
-            if (newFamily)
+            var families = FontCatalog.Families; // opening a file can bring new ones
+            if (newFamily || !ReferenceEquals(families, _families))
+            {
+                // A list box forgets its choice when its list changes, and is only told a value that is new to it.
+                _listsChange = true;
+                OnPropertyChanged(nameof(Family));
+                OnPropertyChanged(nameof(Face));
+                _families = families;
+                OnPropertyChanged(nameof(Families));
                 Faces = FontCatalog.FacesOf(Style.FontFamily);
-            MissingFont = styles.Select(s => s.FontFamily).FirstOrDefault(f => !FontCatalog.IsInstalled(f)) is { } missing
-                ? $"“{missing}” is not installed"
-                : null;
+                _listsChange = false;
+            }
+            var missing = styles.FirstOrDefault(s => !FontCatalog.IsInstalled(s.FontFamily));
+            MissingFont = missing is null ? null : $"“{missing.FontFamily}” is not installed";
+            MissingFontHelp = missing is null ? null : HelpFor(missing);
             OnPropertyChanged(string.Empty); // every value below comes from Style
         }
         finally
@@ -121,12 +136,22 @@ public partial class TextOptionsViewModel : ViewModelBase
         }
     }
 
+    private static string HelpFor(TextStyle style)
+    {
+        const string everyday = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789éèêëàâçîïôùûüœÉÈÀÇ€&@#%.,;:!?'’\"-–()/+•";
+        if (!FontCatalog.IsEmbedded(style.FontFamily))
+            return "The saved picture of the text is shown; editing it uses another font";
+        string lacking = FontCatalog.MissingCharacters(style.FontFamily, style.Face, everyday);
+        return "This document brings its own copy of the font, with the characters it was made with." +
+               (lacking.Length == 0 ? "" : $"\nNot in {style.Face.Name} (another font fills in): {string.Join(' ', lacking.EnumerateRunes())}");
+    }
+
     private bool Differ<T>(Func<TextStyle, T> value) => _styles.Select(value).Distinct().Skip(1).Any();
 
     /// <summary>Another family keeps the style (bold, italic…) as close as it can.</summary>
     public string? Family
     {
-        get => Differ(s => s.FontFamily) ? null : Style.FontFamily;
+        get => _listsChange || Differ(s => s.FontFamily) ? null : Style.FontFamily;
         set
         {
             if (value is null || value == Family) return;
@@ -136,7 +161,7 @@ public partial class TextOptionsViewModel : ViewModelBase
 
     public FontFace? Face
     {
-        get => Differ(s => (s.FontFamily, s.Face))
+        get => _listsChange || Differ(s => (s.FontFamily, s.Face))
             ? null
             : Faces.FirstOrDefault(f => f == Style.Face) ?? FontCatalog.ClosestFace(Style.FontFamily, Style.Face);
         set { if (value is not null) Edit(s => s.WithFace(FontCatalog.ClosestFace(s.FontFamily, value))); }

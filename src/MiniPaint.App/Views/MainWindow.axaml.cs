@@ -59,6 +59,7 @@ public partial class MainWindow : Window
         Canvas.MaskStrokeFinished += () => Vm.OnMaskStrokeFinished();
         Vm.TextActionRequested += action => Canvas.RunTextAction(action);
         Vm.CanvasFocusRequested += () => Canvas.Focus();
+        Vm.ActiveLayerChanged += () => Canvas.InvalidateVisual();
         Canvas.ShapePicked += () => Vm.ShowPickedShape();
         ShapeBar.ChoiceMade += () => Canvas.Focus();
         PhotoBar.ChoiceMade += () => Canvas.Focus();
@@ -114,7 +115,7 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OnDrop(object? sender, DragEventArgs e)
+    private async void OnDrop(object? sender, DragEventArgs e)
     {
         if (Vm is null) return;
         if (e.DataTransfer.TryGetFiles() is not { Length: > 0 } items)
@@ -126,8 +127,8 @@ public partial class MainWindow : Window
             .OfType<string>()
             .Where(MainViewModel.IsSupportedOpenPath);
 
-        Vm.OpenPaths(paths);
         e.Handled = true;
+        await Vm.OpenPathsAsync(paths.ToList());
     }
 
     private static bool HasSupportedDropFiles(DragEventArgs e)

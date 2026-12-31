@@ -56,7 +56,10 @@ public sealed record FontFace(int Weight, int Width, bool Italic)
     };
 }
 
-/// <summary>The fonts installed on this computer: families, their styles and what kind they are.</summary>
+/// <summary>
+/// The fonts installed on this computer, and those that open documents brought along: families, their styles
+/// and what kind they are.
+/// </summary>
 public static class FontCatalog
 {
     private static readonly SKFontManager Manager = SKFontManager.Default;
@@ -75,17 +78,82 @@ public static class FontCatalog
     private static readonly ConcurrentDictionary<string, FontFace[]> FacesByFamily = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, FontCategory> Categories = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Installed font families, in alphabetical order.</summary>
-    public static IReadOnlyList<string> Families => LazyFamilies.Value;
+    private sealed record EmbeddedFace(EmbeddedFont Font, SKTypeface Typeface);
+
+    /// <summary>Fonts of documents, by family. They stay until the program closes: text can be pasted anywhere.</summary>
+    private static readonly ConcurrentDictionary<string, EmbeddedFace[]> Embedded = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Lock EmbeddedGate = new();
+    private static volatile string[]? _families;
+
+    /// <summary>Font families, in alphabetical order.</summary>
+    public static IReadOnlyList<string> Families => _families ?? LazyFamilies.Value;
 
     public static string DefaultFamily { get; } =
         Installed.Value.Contains("Segoe UI") ? "Segoe UI" : LazyFamilies.Value.FirstOrDefault() ?? "Arial";
 
     public static bool IsInstalled(string family) => Installed.Value.Contains(family);
 
+    /// <summary>True for a font that is not installed but came with a document: some of its characters may be missing.</summary>
+    public static bool IsEmbedded(string family) => !IsInstalled(family) && Embedded.ContainsKey(family);
+
+    /// <summary>True when text in this font can be drawn as it should be.</summary>
+    public static bool IsAvailable(string family) => IsInstalled(family) || Embedded.ContainsKey(family);
+
+    /// <summary>
+    /// Make the fonts of a document usable. An installed font goes before one of the same name, which may lack
+    /// characters. Returns the name to use for each family: two documents can bring different parts of one font.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> AddEmbedded(IEnumerable<EmbeddedFont> fonts)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        lock (EmbeddedGate)
+        {
+            bool added = false;
+            foreach (var family in fonts.GroupBy(f => f.Family, StringComparer.OrdinalIgnoreCase))
+            {
+                names[family.Key] = family.Key;
+                if (IsInstalled(family.Key)) continue;
+                var faces = family.DistinctBy(f => f.Face).ToList();
+                string name = family.Key;
+                for (int i = 2; IsInstalled(name) || (Embedded.TryGetValue(name, out var known) && !AreSame(known, faces)); i++)
+                    name = $"{family.Key} ({i})";
+                names[family.Key] = name;
+                if (Embedded.ContainsKey(name)) continue;
+
+                var loaded = faces.Select(f => (Font: f, Typeface: Load(f))).Where(f => f.Typeface is not null)
+                    .Select(f => new EmbeddedFace(f.Font with { Family = name }, f.Typeface!)).ToArray();
+                if (loaded.Length == 0) continue; // damaged: as if the font were not there
+                Embedded[name] = loaded;
+                added = true;
+                foreach (var key in Typefaces.Keys.Where(k => k.Family.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    Typefaces.TryRemove(key, out _);
+                FacesByFamily.TryRemove(name, out _);
+                Categories.TryRemove(name, out _);
+            }
+            if (added) _families = [.. LazyFamilies.Value.Concat(Embedded.Keys).Order(StringComparer.CurrentCultureIgnoreCase)];
+        }
+        return names;
+
+        static bool AreSame(EmbeddedFace[] known, List<EmbeddedFont> faces) =>
+            known.Length == faces.Count && faces.All(f => known.Any(k => k.Font.HasSameFile(f)));
+
+        static SKTypeface? Load(EmbeddedFont font)
+        {
+            using var data = SKData.CreateCopy(font.File.Span);
+            return SKTypeface.FromData(data);
+        }
+    }
+
+    /// <summary>The files of a font that came with a document; empty for the others.</summary>
+    public static IReadOnlyList<EmbeddedFont> EmbeddedFiles(string family) =>
+        IsEmbedded(family) ? [.. Embedded[family].Select(f => f.Font)] : [];
+
     /// <summary>The styles of a family, lightest first, upright before italic (never empty).</summary>
     public static IReadOnlyList<FontFace> FacesOf(string family) => FacesByFamily.GetOrAdd(family, static name =>
     {
+        if (IsEmbedded(name))
+            return [.. Embedded[name].Select(f => f.Font.Face).OrderBy(f => Math.Abs(f.Width - 5)).ThenBy(f => f.Weight).ThenBy(f => f.Italic)];
         using var styles = Manager.GetFontStyles(name);
         // Windows also lists slanted copies of every style: they fall together with the real italics.
         var faces = styles
@@ -97,8 +165,13 @@ public static class FontCatalog
     });
 
     /// <summary>The style of <paramref name="family"/> closest to <paramref name="wanted"/>.</summary>
-    public static FontFace ClosestFace(string family, FontFace wanted) => FacesOf(family)
-        .MinBy(f => (f.Italic == wanted.Italic ? 0 : 1000) + Math.Abs(f.Weight - wanted.Weight) + 100 * Math.Abs(f.Width - wanted.Width))!;
+    public static FontFace ClosestFace(string family, FontFace wanted) => Closest(FacesOf(family), f => f, wanted);
+
+    private static T Closest<T>(IEnumerable<T> faces, Func<T, FontFace> faceOf, FontFace wanted) => faces
+        .MinBy(item => Distance(faceOf(item), wanted))!;
+
+    private static int Distance(FontFace f, FontFace wanted) =>
+        (f.Italic == wanted.Italic ? 0 : 1000) + Math.Abs(f.Weight - wanted.Weight) + 100 * Math.Abs(f.Width - wanted.Width);
 
     /// <summary>What kind of font it is, from the classification stored in the font file.</summary>
     public static FontCategory CategoryOf(string family) => Categories.GetOrAdd(family, static name =>
@@ -119,10 +192,13 @@ public static class FontCatalog
     });
 
     /// <summary>The characters of <paramref name="text"/> the font has no glyph for (another font replaces them).</summary>
-    public static string MissingCharacters(string family, string text)
+    public static string MissingCharacters(string family, string text) => MissingCharacters(family, FontFace.Regular, text);
+
+    /// <summary>The same for one style: those of a font that came with a document do not have the same characters.</summary>
+    public static string MissingCharacters(string family, FontFace face, string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        var typeface = TypefaceFor(family, FontFace.Regular);
+        var typeface = TypefaceFor(family, face);
         var missing = new StringBuilder();
         foreach (var rune in text.EnumerateRunes().Distinct())
         {
@@ -135,6 +211,8 @@ public static class FontCatalog
     /// <summary>The font to draw with; a default one when the family is not installed.</summary>
     internal static SKTypeface TypefaceFor(string family, FontFace face) => Typefaces.GetOrAdd((family, face), static key =>
     {
+        if (IsEmbedded(key.Family))
+            return Closest(Embedded[key.Family], f => f.Font.Face, key.Face).Typeface;
         var style = new SKFontStyle(key.Face.Weight, key.Face.Width,
             key.Face.Italic ? SKFontStyleSlant.Italic : SKFontStyleSlant.Upright);
         return Manager.MatchFamily(key.Family, style)
@@ -149,6 +227,10 @@ public static class FontCatalog
     internal static SKTypeface? FallbackFor(int codePoint, bool color, FontFace face) =>
         Fallbacks.GetOrAdd((codePoint, color, face), static key =>
         {
+            // A letter comes in the weight of the others; the symbol font has a single one.
+            if (!key.Color && Rune.IsValid(key.CodePoint) && Rune.IsLetterOrDigit(new Rune(key.CodePoint)) &&
+                TypefaceFor(DefaultFamily, key.Face) is var letters && HasGlyph(letters, key.CodePoint))
+                return letters;
             if (!key.Color && TypefaceFor("Segoe UI Symbol", FontFace.Regular) is var symbols &&
                 HasGlyph(symbols, key.CodePoint))
                 return symbols;

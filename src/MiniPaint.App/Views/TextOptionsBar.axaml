@@ -119,7 +119,7 @@
 
     <TextBlock Text="{Binding MissingFont}" IsVisible="{Binding MissingFont, Converter={x:Static ObjectConverters.IsNotNull}}"
                Foreground="#E5C07B" FontSize="11" VerticalAlignment="Center"
-               ToolTip.Tip="The saved picture of the text is shown; editing it uses another font" />
+               ToolTip.Tip="{Binding MissingFontHelp}" />
 
     <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding IsEditing}">
       <Button Content="Done" Height="32" Click="OnDoneClick" ToolTip.Tip="Keep the text (Esc or Ctrl+Enter)" />

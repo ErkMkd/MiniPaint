@@ -253,7 +253,7 @@ public sealed partial class ImageCanvas : Control
 
     static ImageCanvas()
     {
-        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty, ShapeTemplateProperty, ShowGuidesProperty);
+        AffectsRender<ImageCanvas>(WorkspaceProperty, ToolProperty, MaskBrushProperty, ShapeTemplateProperty, ShowGuidesProperty, AutoSelectProperty);
         FocusableProperty.OverrideDefaultValue<ImageCanvas>(true);
     }
 
@@ -292,6 +292,8 @@ public sealed partial class ImageCanvas : Control
                     _layerMove = null;
                     oldWs.InvalidateComposite();
                 }
+                _hovered = null;
+                ForgetFrames();
                 oldWs.CommitTextEdit();
                 oldWs.Changed -= OnWorkspaceChanged;
             }
@@ -310,6 +312,7 @@ public sealed partial class ImageCanvas : Control
             CancelLasso();
             _shapeDrag = ShapeDrag.None;
             EndLayerMove(Workspace);
+            _hovered = null;
             CancelGuideDrag();
             // The brush draws its own outline instead of the system cursor.
             Cursor = Tool == CanvasTool.MaskBrush ? _hiddenCursor ??= new Cursor(StandardCursorType.None) : Cursor.Default;
@@ -319,6 +322,7 @@ public sealed partial class ImageCanvas : Control
     private void OnWorkspaceChanged()
     {
         _caretShownAt = Environment.TickCount64;
+        ForgetFrames();
         InvalidateVisual();
         StatusChanged?.Invoke();
         TransformModeChanged?.Invoke();
@@ -646,6 +650,13 @@ public sealed partial class ImageCanvas : Control
             return;
         }
 
+        _pickedAt = null;
+        if (Tool == CanvasTool.MoveLayer && PicksLayers(ws, e.KeyModifiers) && !PickLayer(ws, p))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (Tool == CanvasTool.MoveLayer && ws.Document.ActiveNode is { } node)
         {
             var (docX, docY) = ws.ScreenToDocument(p.X, p.Y);
@@ -665,6 +676,7 @@ public sealed partial class ImageCanvas : Control
                 return;
             }
 
+            FrameOf(node); // where it is before it moves
             _layerMove = new MoveLayersCommand(node, "Move Layer");
             _moveStartDocX = docX;
             _moveStartDocY = docY;
@@ -1048,6 +1060,11 @@ public sealed partial class ImageCanvas : Control
 
         if (_layerMove is { } move)
         {
+            if (IsOnlyClick(p))
+            {
+                e.Handled = true;
+                return;
+            }
             bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
             var (x, y) = ws.ScreenToDocument(p.X, p.Y);
             var by = new Vector(x - _moveStartDocX, y - _moveStartDocY);
@@ -1082,8 +1099,11 @@ public sealed partial class ImageCanvas : Control
         else if (Tool == CanvasTool.MoveLayer)
         {
             var guide = _layerMove is null && _floatingPixels is null ? GuideUnder(ws, p) : null;
+            bool picks = PicksLayers(ws, e.KeyModifiers);
+            if (_layerMove is null) SetHovered(picks && guide is null ? LayerUnder(ws, p) : null);
+            bool nothing = picks && _layerMove is null && _hovered is null && !LayerPicker.IsBackdrop(ws.Document, ws.Document.ActiveNode);
             Cursor = new Cursor(guide is not { } g
-                ? StandardCursorType.SizeAll
+                ? nothing ? StandardCursorType.Arrow : StandardCursorType.SizeAll
                 : g.IsVertical ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth);
         }
         else if (Tool is CanvasTool.MagicWand or CanvasTool.ObjectSelect or CanvasTool.PolygonLasso)
@@ -1178,6 +1198,7 @@ public sealed partial class ImageCanvas : Control
     {
         if (_layerMove is not { } move) return;
         _layerMove = null;
+        ForgetFrames();
         if ((move.Dx, move.Dy) == (0, 0)) return;
         move.Execute(); // Ctrl+Z during the drag may have put the layers elsewhere
         ws?.History.Record(move);
@@ -1796,6 +1817,7 @@ public sealed partial class ImageCanvas : Control
     protected override void OnPointerExited(PointerEventArgs e)
     {
         _brushHover = null;
+        _hovered = null;
         InvalidateVisual();
         base.OnPointerExited(e);
     }
@@ -1881,6 +1903,7 @@ public sealed partial class ImageCanvas : Control
             DrawNewTextBox(context);
         if (ShapeWithHandles(ws) is { } shapeLayer)
             DrawShapeHandles(context, ws, PlacedShape.Of(shapeLayer)!);
+        DrawLayerFrames(context, ws);
 
         if (_selecting || _objectDragging)
             DrawMarquee(context, ws);

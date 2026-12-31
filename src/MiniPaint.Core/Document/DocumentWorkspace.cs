@@ -697,8 +697,8 @@ public sealed class DocumentWorkspace : IDisposable
         return null;
     }
 
-    /// <summary>Make a layer the active one, and show it in the layers panel.</summary>
-    public void SelectLayer(Layer layer)
+    /// <summary>Make a layer or group the active one, and show it in the layers panel.</summary>
+    public void SelectLayer(LayerNode layer)
     {
         ArgumentNullException.ThrowIfNull(layer);
         CommitTextEdit();
